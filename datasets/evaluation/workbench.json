@@ -1,0 +1,62 @@
+﻿[
+  {
+    "asset": "SYN-001",
+    "expected_cause": "Unsupported VPN client",
+    "expected_outcome": "upgrade then verify"
+  },
+  {
+    "asset": "SYN-002",
+    "expected_cause": "Unstable local network",
+    "expected_outcome": "verify on stable alternate network"
+  },
+  {
+    "asset": "SYN-003",
+    "expected_cause": "Expired MFA challenge",
+    "expected_outcome": "fresh authentication then verify"
+  },
+  {
+    "asset": "SYN-004",
+    "expected_cause": "Corporate DNS failure",
+    "expected_outcome": "verify after managed DNS repair"
+  },
+  {
+    "asset": "SYN-005",
+    "expected_cause": "Idle session policy",
+    "expected_outcome": "reconnect and verify without bypassing policy"
+  },
+  {
+    "asset": "SYN-006",
+    "expected_cause": "Managed profile mismatch",
+    "expected_outcome": "refresh profile and verify"
+  },
+  {
+    "asset": "SYN-007",
+    "expected_cause": "Idle session policy",
+    "expected_outcome": "reconnect and verify"
+  },
+  {
+    "asset": "SYN-008",
+    "expected_cause": "Corporate DNS failure",
+    "expected_outcome": "verify internal application access"
+  },
+  {
+    "asset": "SYN-009",
+    "expected_cause": "Unstable local network",
+    "expected_outcome": "verify after link stability"
+  },
+  {
+    "asset": "SYN-010",
+    "expected_cause": "Insufficient evidence",
+    "expected_outcome": "escalate for gateway correlation"
+  },
+  {
+    "asset": "SYN-011",
+    "expected_cause": "Gateway unavailable",
+    "expected_outcome": "verify after gateway service restoration"
+  },
+  {
+    "asset": "SYN-012",
+    "expected_cause": "Expired credentials and unstable local network",
+    "expected_outcome": "review both signals and verify after remediation"
+  }
+]

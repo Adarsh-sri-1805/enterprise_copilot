@@ -1,0 +1,62 @@
+[
+  {
+    "scenario": 1,
+    "asset": "SYN-001",
+    "expected_cause": "Unsupported VPN client",
+    "expected_outcome": "Resolve after upgrade and successful reconnect, access check and observation"
+  },
+  {
+    "scenario": 2,
+    "asset": "SYN-002",
+    "expected_cause": "Unstable local network",
+    "expected_outcome": "Resolve after alternate stable network and verification"
+  },
+  {
+    "scenario": 3,
+    "asset": "SYN-003",
+    "expected_cause": "Expired MFA challenge",
+    "expected_outcome": "Resolve after successful fresh sign-in and verification"
+  },
+  {
+    "scenario": 4,
+    "asset": "SYN-004",
+    "expected_cause": "Corporate DNS failure",
+    "expected_outcome": "Resolve after DNS profile repair and access verification"
+  },
+  {
+    "scenario": 5,
+    "asset": "SYN-005",
+    "expected_cause": "Idle session policy",
+    "expected_outcome": "Resolve after reconnect and verification"
+  },
+  {
+    "scenario": 6,
+    "asset": "SYN-006",
+    "expected_cause": "Managed profile mismatch",
+    "expected_outcome": "Resolve after corporate-v3 refresh and verification"
+  },
+  {
+    "scenario": 7,
+    "asset": "SYN-007",
+    "expected_cause": "Idle session policy",
+    "expected_outcome": "Resolve after reconnect and verification"
+  },
+  {
+    "scenario": 8,
+    "asset": "SYN-008",
+    "expected_cause": "Corporate DNS failure",
+    "expected_outcome": "Resolve after DNS profile repair and access verification"
+  },
+  {
+    "scenario": 9,
+    "asset": "SYN-009",
+    "expected_cause": "Unstable local network",
+    "expected_outcome": "Resolve after link stability and verification"
+  },
+  {
+    "scenario": 10,
+    "asset": "SYN-010",
+    "expected_cause": "Insufficient evidence",
+    "expected_outcome": "Escalate for gateway correlation"
+  }
+]
