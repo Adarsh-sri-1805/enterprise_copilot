@@ -1,6 +1,20 @@
 ﻿# Enterprise IT Incident Intelligence & Resolution Copilot
 
-A local IT operations workbench for investigating VPN disconnects. It combines a React interface, a FastAPI backend, CrewAI workflows, and a SQLite database. Use it to study how an assistant can answer a knowledge question, investigate evidence, recommend a fix, verify recovery, and manage the associated ticket.
+A local IT support application for investigating VPN disconnects. It gives a support operator one place to collect the user's report, check logs and policies, recommend a fix, confirm recovery, and keep a record of what happened.
+
+## How the project works
+
+An **incident** records the technical problem, the affected device, and the investigation evidence. A **ticket** tracks who should act, how urgently they should act, and whether the work is still open. The two records can be linked so the operator can move between technical findings and the support queue.
+
+Suppose someone reports that their VPN drops a few minutes after connecting:
+
+1. **Capture the report.** The operator describes the issue in the AI Assistant or creates a ticket. The backend saves the record and any attached logs. A new ticket can be assessed in the background while the operator continues using the app.
+2. **Gather relevant evidence.** The investigation looks at the report, device information, and logs associated with the incident. It uses retrieval-augmented generation (RAG) to find useful passages from the Knowledge Base. Sentence Transformers represents the question and document passages as vectors. FAISS finds similar passages, and ranking and deduplication narrow the results before the model receives them.
+3. **Compare possible causes.** The Investigation and Resolution Agent chooses checks for the available evidence. For example, it can compare the recorded VPN client version with a supported baseline and check the uploaded logs for link-loss events. The results can support an outdated client, an unstable network, both, or neither. When the evidence is thin, the Assistant can ask for more information.
+4. **Recommend and verify.** Based on those results, the Assistant might suggest testing the connection on a wired network. The operator carries out the action and can upload new logs for a recovery check or record what they observed. If the connection still drops, the operator can supply new evidence, ask for another option, or escalate the ticket.
+5. **Save the outcome.** SQLite stores the investigation, diagnostic results, and recovery outcome. Once the operator supplies the closure details, the application validates and updates the linked records. The Dashboard reflects their saved status, and the incident PDF summarizes the outcome.
+
+The **IT Support Agent** answers questions such as “How do I configure my VPN?” using relevant knowledge passages. The **Investigation and Resolution Agent** handles technical diagnosis and recommendations. The **Ticket Management Agent** helps assess new tickets and suggest priority or routing. Explicit commands such as assigning or closing a ticket go through backend validation and can run without a model call.
 
 ## What you can do
 
