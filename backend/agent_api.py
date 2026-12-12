@@ -11,15 +11,13 @@ from sqlalchemy import func, select
 from backend import live
 from backend.agent_db import AgentRun, Stage
 from backend.agent_runtime import (RunError, ensure_run, public_run, queue, saved_outputs, submit)
-from backend.db import (Activity, Asset, Conversation, Diagnostic, Hypothesis, Incident, Investigation,
-<<<<<<< HEAD
-                        Message, Resolution, Session, now)
+from backend.db import (
+    Activity, Asset, Conversation, Diagnostic, Hypothesis,
+    Incident, Investigation, Message, Resolution, Session,
+    now, serialize
+)
 from backend.demo import ALL_CASES, BASE, asset_id, seed
 from backend.sample_knowledge import seed_support_samples
-=======
-                        Message, Resolution, Session, now, serialize)
-from backend.demo import ALL_CASES, BASE, asset_id
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 from backend.report import build_pdf
 from backend.support import intent
 from backend.operations import execute as execute_operation, parse_operation, targets
@@ -306,7 +304,7 @@ def command(id: int, request: Command):
         problem(str(exc), 400)
 
 
-<<<<<<< HEAD
+
 def assistant_lifecycle(db, run_id):
     """Expose user-facing stages from the current operation only."""
     latest_queue = select(func.max(Stage.id)).where(
@@ -326,7 +324,7 @@ def assistant_lifecycle(db, run_id):
         Stage.investigation_id == run_id, Stage.id >= latest_queue, Stage.label.in_(labels)
     ).order_by(Stage.id))
     return [{"id": row.id, "label": labels[row.label]} for row in rows]
-=======
+
 SSE_MAX_SECONDS = int(os.getenv("SSE_MAX_SECONDS", "900"))
 SSE_REFRESH_SECONDS = float(os.getenv("SSE_REFRESH_SECONDS", "15"))
 SSE_KEEPALIVE_SECONDS = float(os.getenv("SSE_KEEPALIVE_SECONDS", "12"))
@@ -376,39 +374,24 @@ async def event_stream(id, request, max_seconds=None):
             yield ": keepalive\n\n"
             last_sent = current
         await asyncio.sleep(SSE_TICK_SECONDS)
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
+
 
 
 @router.get("/conversations/{id}/events")
 async def events(id: int, request: Request):
     from starlette.concurrency import run_in_threadpool
 
-<<<<<<< HEAD
-    def snapshot():
-        with Session() as db:
-            status = agent_state(db, id)
-            return {"run": status, "stages": assistant_lifecycle(db, status["id"]) if status else []}
-
-    async def stream():
-        from starlette.concurrency import run_in_threadpool
-
-        previous = None
-        heartbeat = 0
-        while not await request.is_disconnected():
-            content = json.dumps(await run_in_threadpool(snapshot))
-            if content != previous or heartbeat >= 12:
-                yield f"data: {content}\n\n"
-                previous, heartbeat = content, 0
-            await asyncio.sleep(1)
-            heartbeat += 1
-
-    return StreamingResponse(stream(), media_type="text/event-stream",
-=======
     if not await run_in_threadpool(conversation_exists, id):
         problem("Conversation not found.", 404)
-    return StreamingResponse(event_stream(id, request), media_type="text/event-stream",
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    return StreamingResponse(
+        event_stream(id, request),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no"
+        }
+    )
 
 
 @router.get("/incidents/{id}/report")

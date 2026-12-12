@@ -5,14 +5,14 @@ work itself runs on an in-process thread pool, so it is not durable: a restart i
 then marked "interrupted" (never successful) and can be retried. Run exactly one application process.
 """
 import logging
-<<<<<<< HEAD
+
 import traceback
-=======
+
 import os
 import socket
 import threading
 import time
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
+
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -31,12 +31,6 @@ from backend.evidence import record_citations, record_provenance
 from backend.observability import log_context
 
 logger = logging.getLogger(__name__)
-<<<<<<< HEAD
-executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="investigation")
-AGENTS = {role: "Investigation and Resolution Agent" for role in
-          ("intake","retrieval","investigation","diagnostic","resolution")}
-AGENTS["support"] = "IT Support Agent"
-=======
 BOOT_ID = f"{socket.gethostname()[:40]}-{os.getpid()}-{uuid4().hex[:8]}"
 MAX_WORKERS = max(1, int(os.getenv("MAX_CONCURRENT_INVESTIGATIONS", "2")))
 LEASE_TIMEOUT = timedelta(seconds=int(os.getenv("RUN_LEASE_TIMEOUT_SECONDS", "90")))
@@ -46,7 +40,6 @@ AGENTS = {"intake": "Incident Intake Agent", "retrieval": "Knowledge Retrieval A
           "investigation": "Investigation Agent", "diagnostic": "Diagnostic Agent", "resolution": "Resolution Agent"}
 live.install(Session, (AgentRun, Stage, Investigation, Message, Hypothesis, Diagnostic, Resolution))
 
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 
 class RunError(ValueError):
     pass
@@ -151,37 +144,6 @@ def close_executions(db, investigation_id, status, error=None, token=None, error
 
 def _expired(heartbeat):
     try:
-<<<<<<< HEAD
-        if mode in ("verify", "escalate"):
-            from backend.agent_flow import execute_guarded_action
-            execute_guarded_action(run, mode)
-        else:
-            from backend.agent_flow import execute_flow
-            execute_flow(run, mode)
-        with Session.begin() as db:
-            row = db.get(AgentRun, id)
-            if row:
-                finish(db, row, None)
-    except Exception as exc:
-        if isinstance(exc, Cancelled):
-            state, detail = "cancelled", "Run cancelled. Recorded evidence and results are still available."
-        elif isinstance(exc, (RunError, ProviderError)):
-            state, detail = "error", str(exc)
-        else:
-            state = "error"
-            message = str(exc)
-            provider_errors = ("Provider rate limit reached", "Provider timed out", "Provider returned HTTP",
-                               "The provider returned", "Provider returned an unreadable")
-            detail = next((message.splitlines()[0][:240] for prefix in provider_errors if message.startswith(prefix)),
-                          "The agent could not complete the request. Check the provider connection and retry.")
-            frame = traceback.extract_tb(exc.__traceback__)[-1]
-            logger.warning("Investigation %s stopped (%s at %s:%s)", id, type(exc).__name__, frame.name, frame.lineno)
-        with Session.begin() as db:
-            row = db.get(AgentRun, id)
-            if row:
-                if mode == "question":
-                    finish(db, row, row.data_state.get("previous_state", "ready"), detail)
-=======
         return datetime.now(timezone.utc) - datetime.fromisoformat(heartbeat) > LEASE_TIMEOUT
     except (TypeError, ValueError):
         return True
@@ -325,7 +287,7 @@ def worker(id, mode, provider, model, token=None):
                         finish(db, row, row.data_state.get("previous_state", "ready"), detail)
                     else:
                         finish(db, row, state, detail)
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
+
                 else:
                     status = "superseded"
             log = logger.info if status in ("cancelled", "superseded") else logger.warning
@@ -512,17 +474,22 @@ class Runtime:
             proposed = Resolution(investigation_id=self.id, payload={"kind": "recommendation", **result})
             db.add(proposed)
             db.flush()
-<<<<<<< HEAD
-            row.data_state = {**row.data_state, "proposal": {"id": proposed.id, **{k:v for k,v in result.items() if k not in ("solution_comparisons", "viable_causes")}},
-=======
             record_citations(db, self.id, "recommendation", proposed.id, AGENTS["resolution"], True,
                              result["recommendation"], supports=result["supporting_evidence"])
-            row.data_state = {**row.data_state, "proposal": {"id": proposed.id, **result},
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
-                              "approval": None, "verification": None}
+            # Keep the public run state compact while retaining the full proposal in Resolution.
+            public_result = {
+                key: value for key, value in result.items()
+                if key not in ("solution_comparisons", "viable_causes")
+            }
+            row.data_state = {
+                **row.data_state,
+                "proposal": {"id": proposed.id, **public_result},
+                "approval": None,
+                "verification": None,
+            }
             disposition = result["disposition"]
             if disposition == "request_logs":
-                question = result["reason"] + "\n" + "\n".join(result["next_steps"])
+                question = result["reason"] + "\\n" + "\\n".join(result["next_steps"])
                 row.data_state = {**row.data_state, "question": question}
                 self.add_message(db, question, result["supporting_evidence"])
                 db.get(Investigation, self.id).state = "needs_logs"

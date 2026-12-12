@@ -4,101 +4,99 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import timezone
-from pydantic import AwareDatetime
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from typing import Annotated
 
-<<<<<<< HEAD
+from pydantic import AwareDatetime
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Form, HTTPException, Query, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from sqlalchemy import func, not_, or_, select, text
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from backend.agent_api import agent_state, incident_runs, router as agent_router
-from backend.agent_db import AgentRun, Escalation
-from backend.agent_runtime import immediate, interrupt_pending
-from backend.agent_telemetry import held_recovery_file
-from backend.config import EMBEDDING_MODEL, api_key, settings
-from backend.db import (Activity, Asset, Base, Conversation, Document, Evidence, Incident,
-                        Investigation, LogEvent, LogFile, Message, Session, Setting, Ticket, engine, now as now_for_ticket)
-from backend.dashboard import METRICS, snapshot as dashboard_snapshot
-from backend.demo import clear_demo
-from backend.logs import LogUpload, parse, store, summarize
-from backend.provider import ProviderError, test_connection
-from backend.ticket_jobs import TicketJob, detail as job_detail, enqueue, loop, wake
-from backend.retrieval import add_document, extract, indexed, install_catalog_revision, rebuild, search, write_chunks
-from backend.schemas import AppSettings, ConversationInput, IncidentInput, MessageInput, TicketInput
-from backend.workflow import collect
-=======
+from backend import auth
 from backend.observability import RequestLogMiddleware, configure_logging, init_sentry
 
 configure_logging()
 init_sentry()
 
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Form, HTTPException, Query, UploadFile  # noqa: E402
-from fastapi.exceptions import RequestValidationError  # noqa: E402
-from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
-from fastapi.responses import JSONResponse, Response  # noqa: E402
-from fastapi.staticfiles import StaticFiles  # noqa: E402
-from sqlalchemy import func, not_, or_, select  # noqa: E402
-from sqlalchemy.exc import IntegrityError  # noqa: E402
-
-from backend import auth  # noqa: E402
 from backend.agent_api import agent_state, incident_runs, router as agent_router  # noqa: E402
 from backend.agent_db import AgentRun, Escalation  # noqa: E402
-from backend.agent_runtime import interrupt_pending, shutdown, supervisor  # noqa: E402
+from backend.agent_runtime import immediate, interrupt_pending, shutdown, supervisor  # noqa: E402
 from backend.agent_telemetry import held_recovery_file  # noqa: E402
 from backend.cache import get_cache  # noqa: E402
 from backend.config import ROOT, api_key, settings  # noqa: E402
 from backend.db import (Activity, Asset, Conversation, Diagnostic, Document, Evidence, Hypothesis, Incident,  # noqa: E402
                         Investigation, LogEvent, LogFile, Message, Resolution, Session, Setting, Ticket,
-                        check_database, init_db)
-from backend.demo import seed  # noqa: E402
+                        check_database, init_db, now as now_for_ticket)
+from backend.dashboard import METRICS, snapshot as dashboard_snapshot  # noqa: E402
+from backend.demo import clear_demo, seed  # noqa: E402
 from backend.embeddings import EmbeddingError, get_service  # noqa: E402
 from backend.evidence import (EvidenceArtifact, EvidenceProvenance, content_hash, investigation_evidence,  # noqa: E402
                               store_artifact, verify_artifact)
-from backend.logs import parse, store, summarize  # noqa: E402
-from backend.provider import test_connection  # noqa: E402
+from backend.logs import LogUpload, parse, store, summarize  # noqa: E402
+from backend.provider import ProviderError, test_connection  # noqa: E402
 from backend.retrieval import (DimensionMismatch, IndexStale, add_document, extract, index_status, search,  # noqa: E402
                                sync_index, write_chunks)
 from backend.schemas import AppSettings, ConversationInput, IncidentInput, MessageInput, TicketInput  # noqa: E402
+from backend.ticket_jobs import TicketJob, detail as job_detail, enqueue, loop, wake  # noqa: E402
 from backend.vector_store import VectorStoreError, get_store  # noqa: E402
 from backend.workflow import collect  # noqa: E402
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
-
-logger=logging.getLogger(__name__)
-RETRIEVAL_ERRORS=(EmbeddingError,VectorStoreError,IndexStale)
 
 
-<<<<<<< HEAD
-def index_current(*, warm=False):
-    try:
-        with Session() as db:
-            rebuild(db,warm=warm)
-=======
+logger = logging.getLogger(__name__)
+RETRIEVAL_ERRORS = (EmbeddingError, VectorStoreError, IndexStale)
+
+
 def index_current():
-    """Incremental vector sync. Never re-embeds with a different model on its own (see IndexStale)."""
+    """Synchronize the vector index without silently changing its embedding model."""
     try:
         sync_index()
-    except (IndexStale,DimensionMismatch) as exc:
-        logger.error("Knowledge index needs a full reindex: %s",exc,extra={"event":"vector.stale"})
+    except (IndexStale, DimensionMismatch) as exc:
+        logger.error("Knowledge index needs a full reindex: %s", exc,
+                     extra={"event": "vector.stale"})
     except Exception as exc:
         logger.warning("Knowledge indexing unavailable (%s). Retry reindexing from the Knowledge Base.",
-                       type(exc).__name__,extra={"event":"vector.sync_failed","error_type":type(exc).__name__})
+                       type(exc).__name__,
+                       extra={"event": "vector.sync_failed", "error_type": type(exc).__name__})
 
 
 def preload_agent_runtime():
-    """Import CrewAI ahead of the first investigation (the import takes noticeable CPU time on small instances)."""
+    """Import CrewAI before the first investigation to avoid first-request startup latency."""
     try:
         import backend.agent_flow  # noqa: F401
         from crewai import Agent, Crew, Task  # noqa: F401
         from crewai.flow.flow import Flow  # noqa: F401
-        logger.info("Agent runtime preloaded",extra={"event":"agent.preloaded"})
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
+        logger.info("Agent runtime preloaded", extra={"event": "agent.preloaded"})
     except Exception:
-        logger.warning("Agent runtime preload failed",exc_info=True)
+        logger.warning("Agent runtime preload failed", exc_info=True)
+
+
+def index_current():
+    """Synchronize the vector index without silently changing its embedding model."""
+    try:
+        sync_index()
+    except (IndexStale, DimensionMismatch) as exc:
+        logger.error("Knowledge index needs a full reindex: %s", exc,
+                     extra={"event": "vector.stale"})
+    except Exception as exc:
+        logger.warning("Knowledge indexing unavailable (%s). Retry reindexing from the Knowledge Base.",
+                       type(exc).__name__,
+                       extra={"event": "vector.sync_failed", "error_type": type(exc).__name__})
+
+
+def preload_agent_runtime():
+    """Import CrewAI before the first investigation to avoid first-request startup latency."""
+    try:
+        import backend.agent_flow  # noqa: F401
+        from crewai import Agent, Crew, Task  # noqa: F401
+        from crewai.flow.flow import Flow  # noqa: F401
+        logger.info("Agent runtime preloaded", extra={"event": "agent.preloaded"})
+    except Exception:
+        logger.warning("Agent runtime preload failed", exc_info=True)
 
 
 def flag(name, default):
@@ -107,43 +105,36 @@ def flag(name, default):
 
 @asynccontextmanager
 async def lifespan(app):
-<<<<<<< HEAD
-    from threading import Event, Thread
+    init_db()
+    with Session.begin() as db:
+        seed(db)
 
-    Base.metadata.create_all(engine)
-    with engine.begin() as connection:
-        install_catalog_revision(connection)
-        columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(tickets)")}
-        if "title" not in columns:
-            connection.exec_driver_sql("ALTER TABLE tickets ADD COLUMN title VARCHAR")
-        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_event_file_time ON log_events(file_id, timestamp, id)"))
-        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_event_device_time ON log_events(asset_id, timestamp)"))
     interrupt_pending()
-    Thread(target=index_current,kwargs={"warm":True},daemon=True).start()
-    stop=Event()
-    worker=Thread(target=loop,args=(stop,),daemon=True)
-    worker.start()
+    supervisor.start()
+
+    service = get_service()
+    logger.info("Workbench started", extra={
+        "event": "app.started",
+        "provider": service.config.provider,
+        "model": service.config.model,
+        "collection": get_store().collection,
+    })
+
+    if flag("INDEX_ON_STARTUP", "true"):
+        Thread(target=index_current, daemon=True, name="index-sync").start()
+    if flag("PRELOAD_AGENT_RUNTIME", "false"):
+        Thread(target=preload_agent_runtime, daemon=True, name="agent-preload").start()
+
+    # Ticket analysis has its own in-process worker; it must be stopped on shutdown.
+    stop = Event()
+    ticket_worker = Thread(target=loop, args=(stop,), daemon=True, name="ticket-worker")
+    ticket_worker.start()
     try:
         yield
     finally:
         stop.set()
         wake.set()
-=======
-    init_db()
-    with Session.begin() as db:
-        seed(db)
-    interrupt_pending()
-    supervisor.start()
-    service=get_service()
-    logger.info("Workbench started",extra={"event":"app.started","provider":service.config.provider,
-                                            "model":service.config.model,"collection":get_store().collection})
-    if flag("INDEX_ON_STARTUP","true"):
-        Thread(target=index_current,daemon=True,name="index-sync").start()
-    if flag("PRELOAD_AGENT_RUNTIME","false"):
-        Thread(target=preload_agent_runtime,daemon=True,name="agent-preload").start()
-    yield
-    shutdown()
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
+        shutdown()
 
 
 app=FastAPI(title="Enterprise IT Incident Intelligence",lifespan=lifespan)
@@ -394,13 +385,10 @@ def document(id:int,db:DB):
 @router.post("/documents",status_code=201)
 def upload_document(file:UploadFile,db:DB,background:BackgroundTasks,category:Annotated[str,Form(max_length=80)]="VPN"):
     name=Path(file.filename or "upload").name
-    data=upload_bytes(file)
+    limit_mb = max(1, min(100, int(os.getenv("KNOWLEDGE_UPLOAD_MB", "30"))))
+    data = upload_bytes(file, limit=limit_mb * 1_000_000)
     try:
-<<<<<<< HEAD
-        row=add_document(db,name,category.strip() or "VPN",extract(name,upload_bytes(file,max(1,min(100,int(os.getenv("KNOWLEDGE_UPLOAD_MB","30"))))*1_000_000)))
-=======
-        row=add_document(db,name,category.strip() or "VPN",extract(name,data))
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
+        row = add_document(db, name, category.strip() or "VPN", extract(name, data))
     except HTTPException:
         raise
     except ValueError as exc:
@@ -475,31 +463,26 @@ def upload_log(file:UploadFile,db:DB,incident_id:Annotated[int|None,Form()]=None
     if incident_id:
         get(db,Incident,incident_id)
     name=Path(file.filename or "upload").name
-    data=upload_bytes(file)
+    data = upload_bytes(file)
+    digest = sha256(data).hexdigest()
+    scope = incident_id or 0
     try:
-<<<<<<< HEAD
-        contents=upload_bytes(file)
-        digest=sha256(contents).hexdigest()
-        scope=incident_id or 0
-        entry=db.get(LogUpload,(digest,scope))
-        if entry and db.get(LogFile,entry.file_id).incident_id==incident_id:
-            raise HTTPException(409,"This file has already been uploaded for this incident or the unassigned log list.")
-        events=parse(name,contents)
-    except (ValueError,csv.Error,TypeError) as exc:
-=======
-        events=parse(name,data)
-    except (ValueError,csv.Error,TypeError,UnicodeDecodeError) as exc:
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
+        entry = db.get(LogUpload, (digest, scope))
+        previous_file = db.get(LogFile, entry.file_id) if entry else None
+        if previous_file is not None and previous_file.incident_id == incident_id:
+            raise HTTPException(409, "This file has already been uploaded for this incident or the unassigned log list.")
+        events = parse(name, data)
+    except HTTPException:
+        raise
+    except (ValueError, csv.Error, TypeError, UnicodeDecodeError) as exc:
         raise HTTPException(400,str(exc)) from None
     row=LogFile(name=name,incident_id=incident_id)
     db.add(row)
-    store(db,row,events)
-<<<<<<< HEAD
-    db.merge(LogUpload(digest=digest,scope=scope,file_id=row.id))
-=======
+    store(db, row, events)
+    db.merge(LogUpload(digest=digest, scope=scope, file_id=row.id))
     # Keep the original upload so parsed events stay traceable to the exact submitted bytes.
-    store_artifact(db,"log_upload",name,data,file.content_type,incident_id=incident_id,log_file_id=row.id)
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
+    store_artifact(db, "log_upload", name, data, file.content_type,
+                   incident_id=incident_id, log_file_id=row.id)
     activity(db,"Logs uploaded",incident_id)
     db.commit()
     return {**row.data(),"events":len(events)}
@@ -609,14 +592,14 @@ def update_ticket(id:int,payload:TicketInput,db:DB):
 
 
 @router.get("/settings")
-def get_settings(db:DB):
-<<<<<<< HEAD
-    return {**settings(db),"configured":{name:bool(api_key(name)) for name in ("gemini","groq","openrouter")},
-            "embedding_model":EMBEDDING_MODEL,"connection_tests":db.get(Setting,2).values if db.get(Setting,2) else {}}
-=======
-    return {**settings(db),"configured":{name:bool(api_key(name)) for name in ("gemini","groq")},
-            "embedding_model":get_service().describe()}
->>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
+def get_settings(db: DB):
+    test_row = db.get(Setting, 2)
+    return {
+        **settings(db),
+        "configured": {name: bool(api_key(name)) for name in ("gemini", "groq", "openrouter")},
+        "embedding_model": get_service().describe(),
+        "connection_tests": test_row.values if test_row else {},
+    }
 
 
 @router.put("/settings")
