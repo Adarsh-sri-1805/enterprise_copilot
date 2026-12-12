@@ -6,7 +6,6 @@ then marked "interrupted" (never successful) and can be retried. Run exactly one
 """
 import logging
 
-import traceback
 
 import os
 import socket
@@ -37,7 +36,8 @@ LEASE_TIMEOUT = timedelta(seconds=int(os.getenv("RUN_LEASE_TIMEOUT_SECONDS", "90
 HEARTBEAT_SECONDS = int(os.getenv("RUN_HEARTBEAT_SECONDS", "20"))
 executor = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="investigation")
 AGENTS = {"intake": "Incident Intake Agent", "retrieval": "Knowledge Retrieval Agent",
-          "investigation": "Investigation Agent", "diagnostic": "Diagnostic Agent", "resolution": "Resolution Agent"}
+          "investigation": "Investigation Agent", "diagnostic": "Diagnostic Agent", "resolution": "Resolution Agent",
+          "support": "IT Support Agent"}
 live.install(Session, (AgentRun, Stage, Investigation, Message, Hypothesis, Diagnostic, Resolution))
 
 
@@ -270,7 +270,8 @@ def worker(id, mode, provider, model, token=None):
         except Exception as exc:
             if isinstance(exc, Cancelled):
                 status, state, detail = "cancelled", "cancelled", "Run cancelled. Recorded evidence and results are still available."
-            elif isinstance(exc, RunError):
+            elif isinstance(exc, (RunError, ProviderError)):
+                # Provider errors carry a user-safe message (rate limit, credentials, model, deadline...).
                 status, state, detail = "failed", "error", str(exc)
             else:
                 status, state = "failed", "error"
@@ -489,7 +490,7 @@ class Runtime:
             }
             disposition = result["disposition"]
             if disposition == "request_logs":
-                question = result["reason"] + "\\n" + "\\n".join(result["next_steps"])
+                question = result["reason"] + "\n" + "\n".join(result["next_steps"])
                 row.data_state = {**row.data_state, "question": question}
                 self.add_message(db, question, result["supporting_evidence"])
                 db.get(Investigation, self.id).state = "needs_logs"

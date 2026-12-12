@@ -35,7 +35,9 @@ TEST_ENV={
 # Values from the real .env, captured before overriding, for opt-in cloud integration tests.
 from dotenv import dotenv_values  # noqa: E402
 
-REAL_ENV={**dotenv_values(ROOT/".env"),**{k:v for k,v in os.environ.items() if k.startswith("CLOUD_TEST_")}}
+# Same precedence as the app: root .env wins over backend/.env.
+REAL_ENV={**dotenv_values(ROOT/"backend"/".env"),**{k:v for k,v in dotenv_values(ROOT/".env").items() if v},
+          **{k:v for k,v in os.environ.items() if k.startswith("CLOUD_TEST_")}}
 os.environ.update(TEST_ENV)
 
 

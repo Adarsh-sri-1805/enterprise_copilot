@@ -225,7 +225,18 @@ def search(db,query,kind="knowledge",category=None,top_k=None,asset_id=None,code
     if cache_key:
         store_cache.set(cache_key,json.dumps(rows,ensure_ascii=False),ttl)
     return rows
+def relevant_passages(db, query, limit=5, vpn=False):
+    """Return relevant knowledge-base passages for support and incident workflows."""
+    return search(
+        db,
+        query,
+        kind="knowledge",
+        category="VPN" if vpn else None,
+        top_k=limit,
+    )
 
-
-__all__=["DimensionMismatch","IndexStale","add_document","extract","index_status","indexed","manifest","rebuild",
-         "search","sync_index","write_chunks"]
+__all__ = [
+    "DimensionMismatch", "IndexStale", "add_document", "extract",
+    "index_status", "indexed", "manifest", "rebuild",
+    "relevant_passages", "search", "sync_index", "write_chunks"
+]

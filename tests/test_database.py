@@ -169,3 +169,14 @@ def test_reads_after_lock_see_changes_committed_while_waiting(client):
     for thread in threads:
         thread.join(10)
     assert seen["before"]=={"n":0} and seen["after"]=={"n":1}
+
+
+def test_missing_ssl_ca_file_falls_back_to_certifi(monkeypatch):
+    import certifi
+    from sqlalchemy.engine import make_url
+
+    from backend.db import engine_options
+    monkeypatch.setenv("DATABASE_SSL","auto")
+    monkeypatch.setenv("DATABASE_SSL_CA","C:/does/not/exist/ca.pem")
+    options=engine_options(make_url("mysql+pymysql://u:p@gateway01.example.tidbcloud.com:4000/db"))
+    assert options["connect_args"]["ssl"]=={"ca":certifi.where(),"check_hostname":True}

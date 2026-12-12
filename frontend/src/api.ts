@@ -1,4 +1,4 @@
-﻿// Backend origin. Empty (default) means the API is served from the same origin under /api, which is how the
+// Backend origin. Empty (default) means the API is served from the same origin under /api, which is how the
 // Vite dev proxy and single-container hosting work. Set VITE_API_URL (e.g. https://my-api.onrender.com) when the
 // frontend is hosted separately, for example on Vercel.
 export const API_BASE=String(import.meta.env.VITE_API_URL??'').trim().replace(/\/+$/,'')
@@ -13,12 +13,32 @@ function saveToken(token:string|null) {
   try { if(token)sessionStorage.setItem(TOKEN_KEY,token); else sessionStorage.removeItem(TOKEN_KEY) } catch { /* storage disabled */ }
 }
 
-// Full URL for an API path. withToken adds the access token as a query parameter for requests that cannot send
-// headers: EventSource streams and plain download links.
-export function apiUrl(path:string,{withToken=false}:{withToken?:boolean}={}) {
-  const url=API_BASE+'/api'+path
-  const token=withToken?accessToken():null
-  return token?url+(url.includes('?')?'&':'?')+'access_token='+encodeURIComponent(token):url
+// Full URL for an API path. Requests made with fetch() send the token in the Authorization header.
+export function apiUrl(path:string) {
+  return API_BASE+'/api'+path
+}
+
+// URL for requests the browser makes itself (EventSource streams, downloads, links in a new tab), which cannot send
+// headers. When signed in, it carries a 60-second ticket that is valid only for this path; the long-lived token is
+// never put in a URL.
+export async function ticketUrl(path:string) {
+  const url=apiUrl(path)
+  if(!accessToken())return url
+  const result=await api<{ticket:string|null}>('/auth/ticket','POST',{path:'/api'+path.split('?')[0]})
+  return result.ticket?url+(url.includes('?')?'&':'?')+'ticket='+encodeURIComponent(result.ticket):url
+}
+
+// Opens a protected download or document. A blank tab is opened synchronously so pop-up blockers allow it.
+export async function openProtected(path:string,{newTab=false}:{newTab?:boolean}={}) {
+  const target=newTab?window.open('about:blank','_blank'):null
+  try {
+    const url=await ticketUrl(path)
+    if(target){target.opener=null;target.location.href=url}
+    else window.location.assign(url)
+  } catch(error) {
+    target?.close()
+    throw error
+  }
 }
 
 export async function api<T>(path:string,method='GET',body?:unknown):Promise<T> {

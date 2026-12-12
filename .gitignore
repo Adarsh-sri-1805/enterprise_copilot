@@ -11,3 +11,6 @@ frontend/dist/
 .env.local
 .env.*.local
 .vercel/
+
+# Local TLS CA files (Render uses the bundled certifi CA list; do not set DATABASE_SSL_CA there)
+certs/

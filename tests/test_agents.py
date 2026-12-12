@@ -17,30 +17,39 @@ from tests.conftest import wait_for
 EVIDENCE=re.compile(r"EV-[0-9a-f]{20}")
 
 
+PLAN={"summary":"The VPN client is below the supported baseline.","missing_evidence":[],
+      "candidate_actions":["Upgrade the VPN client"],"clarification":"",
+      "intake":{"title":"VPN client upgrade blocked","category":"VPN","service":"Remote access VPN","severity":"Medium",
+                "symptoms":["Upgrade blocked"],"device_details":["Managed laptop"],
+                "error_messages":["CLIENT_UNSUPPORTED"],"missing_information":[],"question":""}}
+RESOLUTION={"recommendation":"Upgrade the VPN client to 5.4.2","reason":"The installed client is unsupported.",
+            "prerequisites":["Company Portal access"],"steps":["Open Company Portal","Install VPN client 5.4.2"],
+            "expected_outcome":"The tunnel stays connected for five minutes.","requires_confirmation":True,
+            "simulation_actions":["upgrade_client"],"disposition":"recommend","next_steps":[],
+            "likely_issue":"Unsupported VPN client","viable_causes":["Unsupported VPN client"],
+            "solution_comparisons":[]}
+
+
 def answer(schema, ids):
-    if schema=="Intake":
-        return {"title":"VPN client upgrade blocked","category":"VPN","service":"Remote access VPN","severity":"Medium",
-                "symptoms":["Upgrade blocked"],"device_details":["Managed laptop"],"error_messages":["CLIENT_UNSUPPORTED"],
-                "missing_information":[],"question":""}
-    if schema=="RetrievalSummary":
-        return {"summary":"Telemetry shows CLIENT_UNSUPPORTED.","evidence_ids":ids[:3],"gaps":[]}
-    if schema=="InvestigationOutput":
-        return {"summary":"The VPN client is below the supported baseline.","missing_evidence":[],
+    if schema=="InvestigationPlan":
+        return {**PLAN,"checks":["client","network"],
                 "hypotheses":[{"cause":"Unsupported VPN client","confidence":"High","supporting_evidence":ids[:2],
                                "contradictory_evidence":ids[2:3],"explanation":"Client version check failed.",
                                "checks":["client"]}]}
-    if schema=="DiagnosticPlan":
-        return {"checks":["client","network"]}
-    if schema=="ResolutionOutput":
-        return {"recommendation":"Upgrade the VPN client to 5.4.2","reason":"The installed client is unsupported.",
-                "prerequisites":["Company Portal access"],"steps":["Open Company Portal","Install VPN client 5.4.2"],
-                "supporting_evidence":ids[:2],"expected_outcome":"The tunnel stays connected for five minutes.",
-                "requires_confirmation":True,"simulation_actions":["upgrade_client"],"disposition":"recommend",
-                "next_steps":[]}
+    if schema=="EvaluatedResolution":
+        return {**RESOLUTION,"supporting_evidence":ids[:2]}
     if schema=="FollowUp":
-        return {"answer":f"The client is outdated, see {ids[0]} and EV-ffffffffffffffffffff.",
-                "evidence_ids":[ids[0],"EV-ffffffffffffffffffff"]}
+        # Cites a real evidence ID if one was supplied plus a fabricated one that must never reach the operator.
+        return {"answer":f"The client is outdated, see {' and '.join(ids[:1]+['EV-ffffffffffffffffffff'])}.",
+                "evidence_ids":ids[:1]+["EV-ffffffffffffffffffff"]}
     raise AssertionError(f"Unexpected schema {schema}")
+
+
+def schema_title(prompt):
+    """Top-level title of the JSON schema the task sends (nested $defs titles such as Intake are ignored)."""
+    start=prompt.index("Schema:\n")+len("Schema:\n")
+    schema,_=json.JSONDecoder().raw_decode(prompt[start:])
+    return schema["title"]
 
 
 class FakeLLM:
@@ -48,18 +57,25 @@ class FakeLLM:
         self.calls=[]
         self.fail=None
         self.gate=None
+        self.incomplete={}  # schema title -> number of incomplete answers still to return
 
-    def __call__(self, provider, model, messages, override=None):
+    def __call__(self, provider, model, messages, override=None, *, deadline=None, cancelled=None):
         prompt="\n".join(str(message.get("content","")) for message in messages)
-        schema=next(name for name in ("Intake","RetrievalSummary","InvestigationOutput","DiagnosticPlan",
-                                      "ResolutionOutput","FollowUp") if f'"title": "{name}"' in prompt)
+        schema=schema_title(prompt)
         self.calls.append(schema)
         if self.gate is not None:
             self.gate.wait(30)
+        if isinstance(self.fail,Exception):
+            raise self.fail
         if self.fail:
             raise ValueError(self.fail)
         ids=list(dict.fromkeys(EVIDENCE.findall(prompt)))
-        return "Thought: I can answer from the supplied evidence.\nFinal Answer: "+json.dumps(answer(schema,ids))
+        result=answer(schema,ids)
+        if self.incomplete.get(schema):
+            # Simulate a real model that drops required fields (the production failure mode).
+            self.incomplete[schema]-=1
+            result={key:value for key,value in result.items() if key not in ("checks","summary","hypotheses")}
+        return "Thought: I can answer from the supplied evidence.\nFinal Answer: "+json.dumps(result)
 
 
 @pytest.fixture()
@@ -91,13 +107,13 @@ def test_full_flow_routing_persistence_and_guarded_verification(client,indexed,f
     conversation_id=response.json()["id"]
     run=idle(client,conversation_id)
     assert run["state"]=="awaiting_approval", run
-    assert fake_llm.calls==["Intake","RetrievalSummary","InvestigationOutput","DiagnosticPlan","InvestigationOutput",
-                            "ResolutionOutput"]
+    # Two bounded structured calls: plan (intake + hypotheses + checks), then the evaluated resolution.
+    assert fake_llm.calls==["InvestigationPlan","EvaluatedResolution"]
     investigation_id=run["id"]
     with Session() as db:
         labels=[row.label for row in db.scalars(select(Stage).where(Stage.investigation_id==investigation_id).order_by(Stage.id))]
-        assert labels[:3]==["Queued","Understanding incident","Searching knowledge base and comparing historical incidents"]
-        assert "Simulated client check · fail" in labels and "Preparing resolution" in labels
+        assert labels[:3]==["Queued","Checking available information","Investigating the issue"]
+        assert "Simulated client check · fail" in labels and labels[-1]=="Preparing a solution"
         executions=db.scalars(select(AgentExecution).where(AgentExecution.investigation_id==investigation_id)).all()
         assert [(e.mode,e.status) for e in executions]==[("investigate","succeeded")]
         assert executions[0].started and executions[0].finished and executions[0].duration_ms is not None
@@ -106,7 +122,9 @@ def test_full_flow_routing_persistence_and_guarded_verification(client,indexed,f
         assert provenance and {p.collected_by for p in provenance}=={"Knowledge Retrieval Agent"}
         citations=db.scalars(select(EvidenceCitation).where(EvidenceCitation.investigation_id==investigation_id)).all()
         kinds={(c.finding_type,c.ai_generated) for c in citations}
-        assert {("hypothesis",True),("diagnostic",False),("recommendation",True),("retrieval_summary",True)}<=kinds
+        # The combined plan has no separate retrieval-summary task; its summary is stored with the hypotheses.
+        assert {("hypothesis",True),("diagnostic",False),("recommendation",True)}<=kinds
+        assert run["summary"]=="The VPN client is below the supported baseline."
         assert {c.stance for c in citations if c.finding_type=="hypothesis"}=={"supports","contradicts"}
     trail=client.get(f"/api/investigations/{investigation_id}/evidence").json()
     assert trail["evidence"] and all(item["integrity"]["intact"] for item in trail["evidence"])
@@ -163,6 +181,35 @@ def test_cancellation_and_duplicate_prevention(client,indexed,fake_llm):
     assert run["state"]=="cancelled"
     with Session() as db:
         assert db.scalar(select(AgentExecution.status).where(AgentExecution.investigation_id==run["id"]))=="cancelled"
+
+
+def test_incomplete_structured_output_is_repaired_once(client,indexed,fake_llm):
+    fake_llm.incomplete={"InvestigationPlan":1}
+    conversation_id=client.post("/api/copilot/launch",json={"demo":4}).json()["id"]
+    run=idle(client,conversation_id)
+    assert run["state"]=="awaiting_approval", run
+    assert fake_llm.calls==["InvestigationPlan","InvestigationPlan","EvaluatedResolution"]
+    assert run["summary"]=="The VPN client is below the supported baseline."
+
+
+def test_persistently_incomplete_output_fails_visibly(client,indexed,fake_llm):
+    from backend.agent_db import AgentExecution
+    fake_llm.incomplete={"InvestigationPlan":2}
+    conversation_id=client.post("/api/copilot/launch",json={"demo":5}).json()["id"]
+    run=idle(client,conversation_id)
+    assert run["state"]=="error" and not run.get("proposal"), run
+    assert fake_llm.calls==["InvestigationPlan","InvestigationPlan"]
+    with Session() as db:
+        execution=db.scalar(select(AgentExecution).where(AgentExecution.investigation_id==run["id"]))
+        assert execution.status=="failed" and execution.error_type=="ValidationError"
+
+
+def test_provider_error_message_reaches_operator(client,indexed,fake_llm):
+    from backend.provider import ProviderError
+    fake_llm.fail=ProviderError("rate_limit","gemini rate limit reached. Wait and retry.",True)
+    conversation_id=client.post("/api/copilot/launch",json={"demo":6}).json()["id"]
+    run=idle(client,conversation_id)
+    assert run["state"]=="error" and run["error"]=="gemini rate limit reached. Wait and retry.", run
 
 
 def busy_run(owner, heartbeat, token="t"*32):

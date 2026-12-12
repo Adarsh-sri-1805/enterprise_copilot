@@ -85,5 +85,50 @@ def test_sqlite_copy_is_complete_idempotent_and_non_destructive(tmp_path):
     second=copy_rows(source,target,merge=True)
     assert sum(item["inserted"] for item in second)==0
     assert counts(source)==before
-    with pytest.raises(SystemExit,match="already contains incidents"):
+    with pytest.raises(SystemExit,match="already contains data"):
         copy_rows(source,target)
+
+
+def test_migrate_command_reads_uncheckpointed_wal_without_touching_source(tmp_path, monkeypatch):
+    """Rows still sitting in the -wal file must be migrated, and the source files must stay byte-identical."""
+    import argparse
+    import hashlib
+    import sqlite3
+
+    from backend import manage
+    source=tmp_path/"workbench.sqlite3"
+    writer=sqlite3.connect(source)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("PRAGMA wal_autocheckpoint=0")  # keep committed rows in the WAL
+    engine=sqlite_engine(source)
+    from backend.db import Base, load_models
+    load_models()
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # schema in the main file, data only in the WAL
+    writer.execute("INSERT INTO assets (id, owner, os, client, profile) VALUES ('WAL-1','WAL owner','Windows 11','5.4.2','corporate-v3')")
+    writer.execute("INSERT INTO assets (id, owner, os, client, profile) VALUES ('WAL-2','WAL owner','macOS 15','5.4.2','corporate-v3')")
+    writer.commit()
+    wal=source.with_name(source.name+"-wal")
+    assert wal.exists() and wal.stat().st_size>0
+    # The database file and its WAL hold the data. The -shm file is SQLite's transient shared-memory index, which
+    # every connection (read-only included) updates; it holds no rows.
+    files=[source,wal]
+    before={path.name:hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+
+    target=sqlite_engine(tmp_path/"target.sqlite3")
+    monkeypatch.setattr(manage,"engine",target)
+    monkeypatch.setattr(manage,"URL",target.url)
+    monkeypatch.setattr(manage,"init_db",lambda: None)
+    monkeypatch.setattr(manage,"check_database",lambda: {"dialect":"sqlite"})
+    opened=[]
+    real_connect=sqlite3.connect
+    monkeypatch.setattr(manage.sqlite3,"connect",lambda target_uri,**kw: opened.append(target_uri) or real_connect(target_uri,**kw))
+    manage.cmd_migrate_sqlite(argparse.Namespace(source=str(source),dry_run=False,merge=False))
+
+    with target.connect() as connection:
+        ids=sorted(row[0] for row in connection.exec_driver_sql("SELECT id FROM assets"))
+    assert ids==["WAL-1","WAL-2"]
+    assert opened and all(uri.endswith("?mode=ro") for uri in opened)
+    assert {path.name:hashlib.sha256(path.read_bytes()).hexdigest() for path in files}==before  # no checkpoint, no writes
+    writer.close()

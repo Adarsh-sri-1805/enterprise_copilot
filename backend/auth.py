@@ -4,14 +4,17 @@ Enabled when APP_PASSWORD is set. Accepted credentials:
 * HTTP Basic (user APP_USERNAME, default "admin"): same-origin hosting, where the browser shows its login prompt.
 * A signed, expiring access token from POST /api/auth/token, sent as "Authorization: Bearer <token>". This is how
   the separately hosted frontend (Vercel) authenticates against the backend (Render).
-* The same token as an `access_token` query parameter on GET requests, for EventSource streams and download links,
-  which cannot send headers. Request logs never include query strings.
+* For EventSource streams and download links, which cannot send headers: a short-lived ticket from
+  POST /api/auth/ticket (authenticated as above), passed as `?ticket=`. A ticket is valid for TICKET_TTL seconds,
+  only for the one path it was issued for, and only on the few GET paths in TICKET_PATHS. The long-lived token is
+  never accepted in a URL. Request logs never include query strings.
 """
 import base64
 import hashlib
 import hmac
 import logging
 import os
+import re
 import secrets
 import time
 from urllib.parse import parse_qs
@@ -23,6 +26,10 @@ from pydantic import BaseModel, Field
 logger=logging.getLogger(__name__)
 OPEN_PATHS={"/api/health","/api/auth/token","/api/auth/status"}
 router=APIRouter(prefix="/api/auth")
+TICKET_TTL=60
+# GET paths that may be opened with a query ticket (browsers cannot attach headers to these requests).
+TICKET_PATHS=re.compile(r"^/api/(?:conversations/\d+/events|incidents/\d+/report|evidence/artifacts/\d+/download"
+                        r"|documents/\d+)$")
 
 
 def password():
@@ -63,6 +70,25 @@ def valid_token(token, now=None):
     return hmac.compare_digest(signature,_sign(f"{version}.{expires}"))
 
 
+def issue_ticket(path, now=None):
+    if not TICKET_PATHS.fullmatch(path):
+        raise ValueError("Tickets are only issued for event streams and downloads.")
+    expires=int((now or time.time())+TICKET_TTL)
+    return f"t1.{expires}.{_sign(f't1.{expires}.{path}')}",expires
+
+
+def valid_ticket(ticket, path, now=None):
+    if not TICKET_PATHS.fullmatch(path):
+        return False
+    try:
+        version,expires,signature=ticket.split(".")
+        if version!="t1" or int(expires)<(now or time.time()) or int(expires)>(now or time.time())+TICKET_TTL+5:
+            return False
+    except (ValueError,AttributeError):
+        return False
+    return hmac.compare_digest(signature,_sign(f"t1.{expires}.{path}"))
+
+
 def valid_basic(token):
     try:
         supplied=base64.b64decode(token,validate=True)
@@ -99,8 +125,8 @@ class AccessGate:
             return valid_token(credential.decode(errors="ignore"))
         if scope["method"]=="GET":
             query=parse_qs(scope.get("query_string",b"").decode(errors="ignore"))
-            token=query.get("access_token",[None])[0]
-            return bool(token) and valid_token(token)
+            ticket=query.get("ticket",[None])[0]
+            return bool(ticket) and valid_ticket(ticket,scope["path"])
         return False
 
 
@@ -125,3 +151,19 @@ def create_token(login: Login):
         raise HTTPException(401,"Incorrect password.")
     token,expires=issue_token()
     return {"auth_required":True,"token":token,"expires":expires}
+
+
+class TicketRequest(BaseModel):
+    path: str=Field(min_length=1,max_length=200)
+
+
+@router.post("/ticket")
+def create_ticket(request: TicketRequest):
+    """Short-lived, path-scoped ticket for a URL the browser opens itself. Requires normal authentication."""
+    if not password():
+        return {"auth_required":False,"ticket":None,"expires":None}
+    try:
+        ticket,expires=issue_ticket(request.path)
+    except ValueError as exc:
+        raise HTTPException(400,str(exc)) from None
+    return {"auth_required":True,"ticket":ticket,"expires":expires}

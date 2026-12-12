@@ -61,7 +61,13 @@ def engine_options(url):
     if not url_has_ssl and (ssl_mode in ("require","true","1") or (ssl_mode=="auto" and not local)):
         # TiDB Cloud Starter only accepts TLS connections. Verify the server certificate and host name.
         import certifi
-        connect_args["ssl"]={"ca":os.getenv("DATABASE_SSL_CA","").strip() or certifi.where(),"check_hostname":True}
+        ca=os.getenv("DATABASE_SSL_CA","").strip()
+        if ca and not Path(ca).is_file():
+            # A CA path copied from a developer machine does not exist on Render; certifi includes ISRG Root X1.
+            logging.getLogger(__name__).warning("DATABASE_SSL_CA file not found; using the bundled certifi CA list",
+                                                extra={"event":"db.ssl_ca_missing"})
+            ca=""
+        connect_args["ssl"]={"ca":ca or certifi.where(),"check_hostname":True}
     # READ COMMITTED: after a guarded transaction acquires the workbench lock (SELECT ... FOR UPDATE), its
     # following reads must see rows committed while it waited. Under TiDB's pessimistic REPEATABLE READ the
     # snapshot is taken at the first statement, before the lock wait, which could expose stale run state.

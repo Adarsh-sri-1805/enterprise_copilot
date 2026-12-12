@@ -2,7 +2,7 @@ import Markdown from 'react-markdown'
 import { useEffect,useState } from 'react'
 import { formatAssistant } from '../lib/assistantText'
 import { ArrowRight, FlaskConical, Plus, Send, Upload } from 'lucide-react'
-import { api,apiUrl } from '../api'
+import { api,apiUrl,openProtected,ticketUrl } from '../api'
 import { useAction,useQuery } from '../hooks'
 import { Badge,Button,Card,Field,Heading,Modal,State,num } from '../components/ui'
 import { Citations,Recommendation } from '../components/investigation'
@@ -30,15 +30,29 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
   useEffect(()=>{
     if(!id)return
     const sessionId=String(id)
-    const source=new EventSource(apiUrl('/conversations/'+sessionId+'/events',{withToken:true}))
-    let last=''
-    source.onmessage=(event:MessageEvent<string>)=>{
-      if(last===event.data)return
-      last=event.data
-      setStream({id:sessionId,data:JSON.parse(event.data) as Snapshot})
-      detail.reload()
+    let source:EventSource|undefined,retry:number|undefined,stopped=false,last=''
+    // Each connection uses a fresh short-lived ticket. When the browser gives up on a stream (server time limit,
+    // expired ticket, network loss) reconnect with a new ticket instead of reusing the old URL.
+    const connect=async()=>{
+      try {
+        const url=await ticketUrl('/conversations/'+sessionId+'/events')
+        if(stopped)return
+        source=new EventSource(url)
+        source.onmessage=(event:MessageEvent<string>)=>{
+          if(last===event.data)return
+          last=event.data
+          setStream({id:sessionId,data:JSON.parse(event.data) as Snapshot})
+          detail.reload()
+        }
+        source.onerror=()=>{
+          if(source?.readyState===EventSource.CLOSED&&!stopped)retry=window.setTimeout(()=>void connect(),3000)
+        }
+      } catch {
+        if(!stopped)retry=window.setTimeout(()=>void connect(),5000)
+      }
     }
-    return ()=>source.close()
+    void connect()
+    return ()=>{stopped=true;window.clearTimeout(retry);source?.close()}
   },[id])
 
   async function command(name:string,extra:Record<string,unknown>={}){
@@ -67,7 +81,9 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
           {run?.error&&<State error={run.error}/>}
           <div className="messages">{active.messages.length?active.messages.map(note=><article key={note.id} className="message">
             <div className="section-head"><strong>{note.role==='operator'?'Operator':'Copilot'}</strong><small className="muted">{new Date(note.created).toLocaleString()}</small></div>
-                        {note.role==='assistant'?<div className="assistant-markdown"><Markdown skipHtml>{formatAssistant(note.body)}</Markdown><Button variant="ghost" onClick={()=>void navigator.clipboard.writeText(note.body).then(()=>notify('Response copied')).catch(()=>notify('Clipboard is unavailable',true))}>Copy response</Button></div>:<p>{note.body}</p>}
+                        {note.role==='assistant'?<div className="assistant-markdown"><Markdown skipHtml components={{a:({href,children})=>href?.startsWith('/api/')
+                          ?<a href={apiUrl(href.slice(4))} target="_blank" rel="noreferrer" onClick={event=>{event.preventDefault();void openProtected(href.slice(4),{newTab:true})}}>{children}</a>
+                          :<a href={href} target="_blank" rel="noreferrer">{children}</a>}}>{formatAssistant(note.body)}</Markdown><Button variant="ghost" onClick={()=>void navigator.clipboard.writeText(note.body).then(()=>notify('Response copied')).catch(()=>notify('Clipboard is unavailable',true))}>Copy response</Button></div>:<p>{note.body}</p>}
             <Citations evidence={evidence} ids={note.role==='assistant'?note.body.match(/EV-[a-f0-9]{20}\b/g):[]}/>
           </article>):<State text="Record the issue or ask a question about this incident."/>}</div>
           <form className="composer" onSubmit={async e=>{e.preventDefault();if(await command(waiting?'answer':'question',{body:message,asset_id:device||undefined})){setMessage('');setDevice('')}}}>

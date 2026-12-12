@@ -79,13 +79,18 @@ def copy_rows(source_engine, target_engine, dry_run=False, merge=False, batch=50
     if not dry_run:
         Base.metadata.create_all(target_engine)
     target_tables=set(inspect(target_engine).get_table_names())
-    if "incidents" in target_tables and not merge:
+    if not merge:
+        # Any application data counts (the demo seed creates assets, documents and logs but no incidents).
+        # Bookkeeping rows written by init_db itself do not.
+        bookkeeping={"app_locks","vector_index_state"}
         with target_engine.connect() as connection:
-            populated=connection.execute(select(func.count()).select_from(Base.metadata.tables["incidents"])).scalar()
+            populated=next((table.name for table in Base.metadata.sorted_tables
+                            if table.name in target_tables and table.name not in bookkeeping
+                            and connection.execute(select(func.count()).select_from(table)).scalar()), None)
         if populated:
-            raise SystemExit("The target database already contains incidents. Migrate into an empty database "
-                             "(run this before starting the app against it), or pass --merge to copy only rows whose "
-                             "primary keys do not exist yet.")
+            raise SystemExit(f"The target database already contains data (table {populated}). Migrate into an empty "
+                             "database (run this before starting the app against it), or pass --merge to copy only "
+                             "rows whose primary keys do not exist yet.")
     summary=[]
     for table in Base.metadata.sorted_tables:
         if table.name not in source_tables:

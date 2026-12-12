@@ -47,7 +47,7 @@ services:
       - key: EMBEDDING_DIMENSIONS
         value: "768"
       - key: QDRANT_COLLECTION_NAME
-        value: enterprise_copilot_knowledge
+        value: enterprise-copilot
 
       # ---- Sized for 0.1 CPU / 512 MB
       - key: MAX_CONCURRENT_INVESTIGATIONS

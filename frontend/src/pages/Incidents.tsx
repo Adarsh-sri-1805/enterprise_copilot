@@ -1,7 +1,7 @@
 import { Recommendation } from '../components/investigation'
 import { useState } from 'react'
 import { Download, Plus, Search, Upload } from 'lucide-react'
-import { api,apiUrl,params } from '../api'
+import { api,apiUrl,openProtected,params } from '../api'
 import { useAction,useQuery } from '../hooks'
 import { Badge,Button,Card,Field,Heading,Modal,Select,State,Table,date,num,severities,statuses } from '../components/ui'
 import type { Asset,Evidence,Incident,IncidentDetail } from '../types'
@@ -13,7 +13,7 @@ export function EvidenceList({items}:{items:Evidence[]}) {
   return <div className="evidence-list">{items.map(item=><details id={item.id} key={item.id}>
     <summary><strong>{item.kind}</strong> {item.source}</summary>
     <small className="muted">{item.id} · {date(item.timestamp)}{['knowledge','historical'].includes(item.kind)?' · Similarity '+item.relevance.toFixed(3):''}</small>
-        {typeof item.content.document_id==='number'&&<a className="text-link" href={apiUrl('/documents/'+item.content.document_id,{withToken:true})} target="_blank" rel="noreferrer">Open source document</a>}
+        {typeof item.content.document_id==='number'&&<a className="text-link" href={apiUrl('/documents/'+item.content.document_id)} target="_blank" rel="noreferrer" onClick={event=>{event.preventDefault();void openProtected('/documents/'+item.content.document_id,{newTab:true})}}>Open source document</a>}
     <pre>{JSON.stringify(item.content,null,2)}</pre>
   </details>)}</div>
 }
@@ -82,7 +82,7 @@ export function Incidents({route,go,notify}:{route:URLSearchParams;go:(path:stri
         {run.proposal&&<Card title="Resolution"><Recommendation proposal={run.proposal} evidence={item.evidence} run={run}/></Card>}
         {!run.proposal&&run.verification&&<Card title="Recovery"><p>{run.verification.result==='user-confirmed'?'Operator-confirmed':run.verification.result}</p><p>{run.verification.detail}</p></Card>}
       </div>)}
-      <div><a className="button button-outline" href={apiUrl('/incidents/'+item.id+'/report',{withToken:true})} download><Download size={15}/> Download PDF report</a></div>
+      <div><a className="button button-outline" href={apiUrl('/incidents/'+item.id+'/report')} download onClick={event=>{event.preventDefault();openProtected('/incidents/'+item.id+'/report').catch(error=>notify(error instanceof Error?error.message:'Download failed.',true))}}><Download size={15}/> Download PDF report</a></div>
       <footer className="actions end"><Button variant="danger" onClick={()=>setRemove(true)}>Delete</Button><Button variant="primary" onClick={()=>setEdit(true)}>Edit incident</Button></footer>
     </div>}
   </Modal>}
