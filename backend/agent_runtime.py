@@ -1,5 +1,6 @@
 """SQLite-backed work queue, stage journal and guarded investigation transitions."""
 import logging
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
@@ -8,15 +9,16 @@ from sqlalchemy import select, text
 from backend.agent_db import AgentRun, Escalation, Stage
 from backend.agent_telemetry import recovery_events, replay_applicable
 from backend.config import api_key, settings
+from backend.provider import ProviderError, configured_targets
 from backend.db import (Activity, Asset, Conversation, Diagnostic, Evidence, Hypothesis, Incident,
                         Investigation, LogFile, Message, Resolution, Session, Ticket, now)
 from backend.diagnostics import verify_recovery
 
 logger = logging.getLogger(__name__)
 executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="investigation")
-AGENTS = {"intake": "Incident Intake Agent", "retrieval": "Knowledge Retrieval Agent",
-          "investigation": "Investigation Agent", "diagnostic": "Diagnostic Agent", "resolution": "Resolution Agent"}
-
+AGENTS = {role: "Investigation and Resolution Agent" for role in
+          ("intake","retrieval","investigation","diagnostic","resolution")}
+AGENTS["support"] = "IT Support Agent"
 
 class RunError(ValueError):
     pass
@@ -46,7 +48,7 @@ def public_run(db, row):
     if row is None:
         return None
     state = row.data_state
-    return {"id": row.id, "busy": row.busy, "cancel_requested": row.cancel,
+    return {"id": row.id, "conversation_id": row.conversation_id, "busy": row.busy, "cancel_requested": row.cancel,
             "state": db.get(Investigation, row.id).state,
             "error": state.get("error"), "proposal": state.get("proposal"),
             "approval": state.get("approval"), "verification": state.get("verification"),
@@ -65,13 +67,15 @@ def queue(db, row, mode):
     if active:
         raise RunError("Another conversation is already investigating this incident.")
     cfg = settings(db)
-    if mode not in ("verify", "escalate") and (cfg["provider"] == "offline" or not cfg["model"] or not api_key(cfg["provider"])):
+    if mode not in ("verify", "escalate") and not configured_targets(cfg, fast=mode=="question"):
         raise RunError("Configure Gemini or Groq with a model and API key in Settings to run the investigation.")
     row.busy, row.cancel = True, False
     run = db.get(Investigation, row.id)
     previous = run.state
     row.data_state = {**row.data_state, "previous_state": previous, "retry_mode": mode,
                       "error": None, "question": None if mode == "investigate" else row.data_state.get("question")}
+    if mode == "investigate":
+        row.data_state = {**row.data_state,"proposal":None,"approval":None,"verification":None}
     if mode != "question":
         run.state = "queued"
     db.add(Stage(investigation_id=row.id, agent="Workbench", label="Queued", detail=mode.capitalize()))
@@ -115,7 +119,7 @@ def worker(id, mode, provider, model):
     except Exception as exc:
         if isinstance(exc, Cancelled):
             state, detail = "cancelled", "Run cancelled. Recorded evidence and results are still available."
-        elif isinstance(exc, RunError):
+        elif isinstance(exc, (RunError, ProviderError)):
             state, detail = "error", str(exc)
         else:
             state = "error"
@@ -124,7 +128,8 @@ def worker(id, mode, provider, model):
                                "The provider returned", "Provider returned an unreadable")
             detail = next((message.splitlines()[0][:240] for prefix in provider_errors if message.startswith(prefix)),
                           "The agent could not complete the request. Check the provider connection and retry.")
-            logger.warning("Investigation %s stopped (%s)", id, type(exc).__name__)
+            frame = traceback.extract_tb(exc.__traceback__)[-1]
+            logger.warning("Investigation %s stopped (%s at %s:%s)", id, type(exc).__name__, frame.name, frame.lineno)
         with Session.begin() as db:
             row = db.get(AgentRun, id)
             if row:
@@ -222,7 +227,7 @@ class Runtime:
         with Session.begin() as db:
             row = self.row(db)
             incident = self.incident(db)
-            if not incident.synthetic and incident.title == "Reported from Copilot":
+            if not incident.synthetic and (incident.title == "Reported from Copilot" or incident.category == "Conversation"):
                 incident.title, incident.category, incident.severity = data["title"], data["category"], data["severity"]
                 db.get(Conversation, row.conversation_id).title = data["title"]
             if incident.status not in ("Resolved", "Escalated"):
@@ -277,7 +282,7 @@ class Runtime:
                 db.add(Hypothesis(investigation_id=self.id,
                                   payload={**hypothesis, "rank": rank, "phase": phase, "batch": batch}))
             row.data_state = {**row.data_state, "summary": result["summary"], "hypothesis_batch": batch,
-                              "missing_evidence": result["missing_evidence"]}
+                              "missing_evidence": result["missing_evidence"], "candidate_actions": result.get("candidate_actions", [])}
 
     def save_diagnostic(self, result):
         with Session.begin() as db:
@@ -293,7 +298,7 @@ class Runtime:
             proposed = Resolution(investigation_id=self.id, payload={"kind": "recommendation", **result})
             db.add(proposed)
             db.flush()
-            row.data_state = {**row.data_state, "proposal": {"id": proposed.id, **result},
+            row.data_state = {**row.data_state, "proposal": {"id": proposed.id, **{k:v for k,v in result.items() if k not in ("solution_comparisons", "viable_causes")}},
                               "approval": None, "verification": None}
             disposition = result["disposition"]
             if disposition == "request_logs":
@@ -302,7 +307,7 @@ class Runtime:
                 self.add_message(db, question, result["supporting_evidence"])
                 db.get(Investigation, self.id).state = "needs_logs"
             elif disposition == "recommend":
-                self.add_message(db, result["recommendation"] + "\n" + result["reason"], result["supporting_evidence"])
+                self.add_message(db, "A recommended action is ready for review below.")
                 db.get(Investigation, self.id).state = "awaiting_approval"
                 self.incident(db).status = "Awaiting Confirmation"
         return disposition
@@ -368,8 +373,14 @@ class Runtime:
             incident = self.incident(db)
             link = db.get(Escalation, incident.id)
             state = row.data_state
+            existing_ticket = db.get(Ticket,state.get("origin_ticket")) if state.get("origin_ticket") else None
             if link:
                 ticket = db.get(Ticket, link.ticket_id)
+            elif existing_ticket and existing_ticket.incident_id == incident.id:
+                ticket = existing_ticket
+                ticket.status = "Escalated"
+                ticket.summary = "\n".join([ticket.summary,reason,*next_steps]).strip()
+                db.add(Escalation(id=incident.id,ticket_id=ticket.id))
             else:
                 hypotheses = [item["payload"] for item in saved_outputs(db, self.id, Hypothesis)
                               if item["payload"].get("batch") == state.get("hypothesis_batch")]

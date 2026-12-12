@@ -7,7 +7,7 @@ from sqlalchemy import not_, or_, select
 from backend.agent_telemetry import held_recovery_file
 from backend.db import Asset, Conversation, Evidence, Investigation, LogEvent, LogFile, Message, now
 from backend.logs import summarize
-from backend.retrieval import search
+from backend.retrieval import relevant_passages, search
 
 
 def collect(db, incident, *, register=True):
@@ -35,23 +35,30 @@ def collect(db, incident, *, register=True):
     logs=db.execute(statement.order_by(LogEvent.timestamp.desc()).limit(180)).all()
     codes=sorted({e.code for e,_ in logs if e.code})
     for event,file in logs:
-        if event.level in ("WARN","WARNING","ERROR","CRITICAL") or event.connection!="unknown":
+        if event.level in ("WARN","WARNING","ERROR","CRITICAL") or event.connection!="unknown" or event.code:
             items.append(("log",f"LOG-{file.id}/{event.id}",{"file":file.name,**event.data()},event.timestamp,1.0))
     for pattern in summarize([event for event,_ in logs])["patterns"]:
         items.append(("pattern","Correlated VPN logs",pattern,stamp,0.9))
     notes = list(db.scalars(select(Message).join(Conversation)
                           .where(Conversation.incident_id == incident.id, Message.role == "operator")
                           .order_by(Message.id.desc()).limit(5)))
+    seen_notes = {" ".join(incident.description.casefold().split())}
     for note in notes:
-        items.append(("operator note", f"Message {note.id}", {"text": note.body}, note.created, 1.0))
+        key = " ".join(note.body.casefold().split())
+        if key not in seen_notes:
+            items.append(("operator note", f"Message {note.id}", {"text": note.body}, note.created, 1.0))
+            seen_notes.add(key)
     recent_notes = " ".join(note.body[:500] for note in notes)
+    is_vpn = "vpn" in f"{incident.category} {incident.title} {incident.description}".casefold()
     query=f"{incident.title}. {incident.description} {' '.join(codes)} {recent_notes}"
     if asset:
         query+=f" {asset.os} VPN client {asset.client} {asset.profile}"
     warnings=[]
     try:
         for kind in ("knowledge","historical"):
-            for result in search(db,query,kind=kind,asset_id=incident.asset_id,codes=codes):
+            results = (relevant_passages(db,query,limit=4,vpn=is_vpn) if kind=="knowledge"
+                       else search(db,query,kind=kind,asset_id=incident.asset_id,codes=codes,top_k=4))
+            for result in results:
                 items.append((kind,result["citation"],result,stamp,result["score"]))
     except Exception:
         warnings.append("Semantic retrieval unavailable. Collected device and log evidence is still available.")

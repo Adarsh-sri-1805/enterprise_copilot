@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect,useState } from 'react'
 import { FileText, RefreshCw, Search, Upload } from 'lucide-react'
 import { api,params } from '../api'
 import { useAction,useQuery } from '../hooks'
@@ -6,13 +6,19 @@ import { Badge,Button,Card,Field,Heading,Modal,Select,State,Table,date } from '.
 import type { DocumentRow,Source } from '../types'
 import type { Notify } from './Incidents'
 
-export function Knowledge({notify}:{notify:Notify}) {
+export function Knowledge({notify,route,go}:{notify:Notify;route:URLSearchParams;go:(path:string)=>void}) {
   const list=useQuery<DocumentRow[]>('/documents')
   const [query,setQuery]=useState(''),[category,setCategory]=useState(''),[historical,setHistorical]=useState(false)
-  const [hits,setHits]=useState<Source[]|null>(null),[upload,setUpload]=useState(false),[remove,setRemove]=useState(false)
+  const [hits,setHits]=useState<Source[]|null>(null),[upload,setUpload]=useState(route.has("upload")),[remove,setRemove]=useState(false)
   const [selected,setSelected]=useState<number|null>(null)
   const preview=useQuery<DocumentRow&{sections:{source:string;text:string}[]}>(selected?'/documents/'+selected:null)
   const action=useAction(notify)
+  const pending=!!list.data?.some(doc=>doc.index_status==='Pending')
+  useEffect(()=>{
+    if(!pending)return
+    const timer=window.setInterval(()=>{if(!document.hidden)list.reload()},4000)
+    return ()=>clearInterval(timer)
+  },[pending])
   return <><Heading title="Knowledge base" description="Manage troubleshooting documentation and search for cited passages.">
     <Button disabled={action.busy} onClick={async()=>{if(await action.run(()=>api('/knowledge/reindex','POST'),'Index rebuilt'))list.reload()}}><RefreshCw size={16}/> Reindex</Button>
     <Button variant="primary" onClick={()=>setUpload(true)}><Upload size={16}/> Upload document</Button>
@@ -33,8 +39,8 @@ export function Knowledge({notify}:{notify:Notify}) {
     {!list.data?<State loading={list.loading} error={list.error}/>:<Table headers={['Document','Category','Index status','Added']} rows={list.data.map(x=>[
       <button className="text-link" onClick={()=>setSelected(x.id)}><FileText size={15}/>{x.title}{x.synthetic&&<small className="muted">Synthetic</small>}</button>,x.category,<Badge>{x.index_status}</Badge>,date(x.created)])}/>}
   </Card>
-  {upload&&<Modal title="Upload document" description="PDF, DOCX, TXT or Markdown, up to 5 MB." close={()=>setUpload(false)}>
-    <form className="form-grid" onSubmit={async e=>{e.preventDefault();const form=new FormData(e.currentTarget);if(await action.run(()=>api('/documents','POST',form),'Document imported')){setUpload(false);list.reload()}}}>
+  {upload&&<Modal title="Upload document" description="PDF, DOCX, TXT or Markdown. Larger text-based PDFs are supported within server limits." close={()=>{setUpload(false);if(route.has("upload"))go("knowledge")}}>
+    <form className="form-grid" onSubmit={async e=>{e.preventDefault();const form=new FormData(e.currentTarget);if(await action.run(()=>api('/documents','POST',form),'Document imported')){setUpload(false);if(route.has("upload"))go("knowledge");list.reload()}}}>
       <Field label="Document"><input type="file" name="file" accept=".pdf,.docx,.txt,.md" required/></Field>
       <Field label="Category"><input name="category" required defaultValue="VPN"/></Field>
       <footer className="actions end"><Button variant="primary" disabled={action.busy}>{action.busy?'Importing…':'Import document'}</Button></footer>

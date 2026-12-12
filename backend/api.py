@@ -1,52 +1,68 @@
 import csv
+from hashlib import sha256
 import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import timezone
+from pydantic import AwareDatetime
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Form, HTTPException, Query, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, not_, or_, select
+from sqlalchemy import func, not_, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
 from backend.agent_api import agent_state, incident_runs, router as agent_router
 from backend.agent_db import AgentRun, Escalation
-from backend.agent_runtime import interrupt_pending
+from backend.agent_runtime import immediate, interrupt_pending
 from backend.agent_telemetry import held_recovery_file
 from backend.config import EMBEDDING_MODEL, api_key, settings
-from backend.db import (Activity, Asset, Base, Conversation, Diagnostic, Document, Evidence, Hypothesis, Incident,
-                        Investigation, LogEvent, LogFile, Message, Resolution, Session, Setting, Ticket, engine)
-from backend.demo import seed
-from backend.logs import parse, store, summarize
-from backend.provider import test_connection
-from backend.retrieval import add_document, extract, indexed, rebuild, search, write_chunks
+from backend.db import (Activity, Asset, Base, Conversation, Document, Evidence, Incident,
+                        Investigation, LogEvent, LogFile, Message, Session, Setting, Ticket, engine, now as now_for_ticket)
+from backend.dashboard import METRICS, snapshot as dashboard_snapshot
+from backend.demo import clear_demo
+from backend.logs import LogUpload, parse, store, summarize
+from backend.provider import ProviderError, test_connection
+from backend.ticket_jobs import TicketJob, detail as job_detail, enqueue, loop, wake
+from backend.retrieval import add_document, extract, indexed, install_catalog_revision, rebuild, search, write_chunks
 from backend.schemas import AppSettings, ConversationInput, IncidentInput, MessageInput, TicketInput
 from backend.workflow import collect
 
 logger=logging.getLogger(__name__)
 
 
-def index_current():
+def index_current(*, warm=False):
     try:
         with Session() as db:
-            rebuild(db)
+            rebuild(db,warm=warm)
     except Exception:
         logger.warning("Initial or background indexing unavailable. Retry reindexing from Knowledge Base.")
 
 
 @asynccontextmanager
 async def lifespan(app):
-    from threading import Thread
+    from threading import Event, Thread
 
     Base.metadata.create_all(engine)
-    with Session.begin() as db:
-        seed(db)
+    with engine.begin() as connection:
+        install_catalog_revision(connection)
+        columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(tickets)")}
+        if "title" not in columns:
+            connection.exec_driver_sql("ALTER TABLE tickets ADD COLUMN title VARCHAR")
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_event_file_time ON log_events(file_id, timestamp, id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_event_device_time ON log_events(asset_id, timestamp)"))
     interrupt_pending()
-    Thread(target=index_current,daemon=True).start()
-    yield
+    Thread(target=index_current,kwargs={"warm":True},daemon=True).start()
+    stop=Event()
+    worker=Thread(target=loop,args=(stop,),daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        wake.set()
 
 
 app=FastAPI(title="Enterprise IT Incident Intelligence",lifespan=lifespan)
@@ -87,10 +103,10 @@ def activity(db,message,incident_id=None):
     db.add(Activity(event=message,incident_id=incident_id))
 
 
-def upload_bytes(file):
-    data=file.file.read(5_000_001)
-    if not data or len(data)>5_000_000:
-        raise HTTPException(400,"Upload a nonempty file under 5 MB.")
+def upload_bytes(file, limit=5_000_000):
+    data=file.file.read(limit+1)
+    if not data or len(data)>limit:
+        raise HTTPException(400,f"Upload a nonempty file up to {limit/1_000_000:g} MB.")
     return data
 
 
@@ -100,22 +116,16 @@ def health():
 
 
 @router.get("/dashboard")
-def dashboard(db:DB):
-    totals=dict(db.execute(select(Incident.status,func.count()).group_by(Incident.status)).all())
-    categories=db.execute(select(Incident.category,func.count()).group_by(Incident.category)).all()
-    dates=func.substr(Incident.created,1,10)
-    trends=db.execute(select(dates,func.count()).group_by(dates).order_by(dates.desc()).limit(30)).all()
-    total=sum(totals.values())
-    return {"total":total,"statuses":totals,"resolution_rate":round(100*totals.get("Resolved",0)/total,1) if total else 0,
-            "categories":[{"label":key,"count":value} for key,value in categories],
-            "trends":[{"label":key,"count":value} for key,value in reversed(trends)],
-            "recent":records(db,select(Incident).order_by(Incident.created.desc(),Incident.id.desc()).limit(8)),
-            "investigations":[{"id":run.id,"conversation_id":state.conversation_id,"state":run.state,
-                               "incident_id":run.incident_id,"created":run.created}
-                              for run,state in db.execute(select(Investigation,AgentRun)
-                              .join(AgentRun).order_by(Investigation.id.desc()).limit(6))],
-            "tickets":records(db,select(Ticket).order_by(Ticket.id.desc()).limit(6)),
-            "activity":records(db,select(Activity).order_by(Activity.id.desc()).limit(8))}
+def dashboard(db:DB, days:Annotated[int,Query(ge=0,le=365)]=0):
+    return dashboard_snapshot(db,days)
+
+
+@router.get("/dashboard/records")
+def dashboard_records(db:DB, metric:str, days:Annotated[int,Query(ge=0,le=365)]=0,
+                      offset:Annotated[int,Query(ge=0)]=0):
+    if metric not in METRICS:
+        raise HTTPException(404,"Unknown dashboard metric.")
+    return dashboard_snapshot(db,days,metric=metric,offset=offset)
 
 
 @router.get("/assets")
@@ -212,15 +222,8 @@ def create_conversation(payload:ConversationInput,db:DB):
 def conversation(id:int,db:DB):
     item=get(db,Conversation,id)
     incident_id=item.incident_id
-    runs=records(db,select(Investigation).where(Investigation.incident_id==incident_id).order_by(Investigation.id.desc()))
-    run_ids=[run["id"] for run in runs]
     return {**item.data(),"run":agent_state(db,id),"context":incident(incident_id,db),
-            "messages":records(db,select(Message).where(Message.conversation_id==id).order_by(Message.id)),
-            "timeline":runs,
-            "hypotheses":records(db,select(Hypothesis).where(Hypothesis.investigation_id.in_(run_ids))),
-            "diagnostics":records(db,select(Diagnostic).where(Diagnostic.investigation_id.in_(run_ids))),
-            "resolutions":records(db,select(Resolution).where(Resolution.investigation_id.in_(run_ids)))}
-
+            "messages":records(db,select(Message).where(Message.conversation_id==id).order_by(Message.id))}
 
 @router.post("/conversations/{id}/messages",status_code=201)
 def add_message(id:int,payload:MessageInput,db:DB):
@@ -262,7 +265,7 @@ def document(id:int,db:DB):
 def upload_document(file:UploadFile,db:DB,background:BackgroundTasks,category:Annotated[str,Form(max_length=80)]="VPN"):
     name=Path(file.filename or "upload").name
     try:
-        row=add_document(db,name,category.strip() or "VPN",extract(name,upload_bytes(file)))
+        row=add_document(db,name,category.strip() or "VPN",extract(name,upload_bytes(file,max(1,min(100,int(os.getenv("KNOWLEDGE_UPLOAD_MB","30"))))*1_000_000)))
     except HTTPException:
         raise
     except ValueError as exc:
@@ -319,8 +322,11 @@ def visible_log(db,id):
 
 
 @router.get("/logs")
-def logs(db:DB):
-    return records(db,select(LogFile).where(not_(held_recovery_file())).order_by(LogFile.id.desc()))
+def logs(db:DB,incident_id:int|None=None):
+    query=select(LogFile).where(not_(held_recovery_file()))
+    if incident_id is not None:
+        query=query.where(LogFile.incident_id==incident_id)
+    return records(db,query.order_by(LogFile.id.desc()))
 
 
 @router.post("/logs",status_code=201)
@@ -329,32 +335,46 @@ def upload_log(file:UploadFile,db:DB,incident_id:Annotated[int|None,Form()]=None
         get(db,Incident,incident_id)
     name=Path(file.filename or "upload").name
     try:
-        events=parse(name,upload_bytes(file))
+        contents=upload_bytes(file)
+        digest=sha256(contents).hexdigest()
+        scope=incident_id or 0
+        entry=db.get(LogUpload,(digest,scope))
+        if entry and db.get(LogFile,entry.file_id).incident_id==incident_id:
+            raise HTTPException(409,"This file has already been uploaded for this incident or the unassigned log list.")
+        events=parse(name,contents)
     except (ValueError,csv.Error,TypeError) as exc:
         raise HTTPException(400,str(exc)) from None
     row=LogFile(name=name,incident_id=incident_id)
     db.add(row)
     store(db,row,events)
+    db.merge(LogUpload(digest=digest,scope=scope,file_id=row.id))
     activity(db,"Logs uploaded",incident_id)
     db.commit()
     return {**row.data(),"events":len(events)}
 
 
 @router.get("/logs/{id}")
-def log_detail(id:int,db:DB,q:str="",asset:str="",level:str="",connection:str="",offset:Annotated[int,Query(ge=0)]=0):
+def log_detail(id:int,db:DB,q:str="",asset:str="",level:str="",connection:str="",code:str="",
+               since:AwareDatetime|None=None,until:AwareDatetime|None=None,
+               offset:Annotated[int,Query(ge=0)]=0,limit:Annotated[int,Query(ge=1,le=100)]=30):
     file=visible_log(db,id)
     statement=select(LogEvent).where(LogEvent.file_id==id)
     assets=list(db.scalars(select(LogEvent.asset_id).where(LogEvent.file_id==id).distinct().order_by(LogEvent.asset_id)))
     levels=list(db.scalars(select(LogEvent.level).where(LogEvent.file_id==id).distinct().order_by(LogEvent.level)))
     if q.strip():
         statement=statement.where(func.instr(func.lower(LogEvent.event+" "+LogEvent.message+" "+LogEvent.code),q.strip().lower())>0)
-    for column,value in ((LogEvent.asset_id,asset),(LogEvent.level,level),(LogEvent.connection,connection)):
+    for column,value in ((LogEvent.asset_id,asset),(LogEvent.level,level),(LogEvent.connection,connection),(LogEvent.code,code)):
         if value:
             statement=statement.where(column==value)
-    events=list(db.scalars(statement.order_by(LogEvent.timestamp,LogEvent.id)))
-    return {"file":file.data(),"assets":assets,"levels":levels,"events":[row.data() for row in events[offset:offset+100]],
-            **summarize(events)}
-
+    if since:
+        statement=statement.where(LogEvent.timestamp>=since.astimezone(timezone.utc).isoformat())
+    if until:
+        statement=statement.where(LogEvent.timestamp<=until.astimezone(timezone.utc).isoformat())
+    page=records(db,statement.order_by(LogEvent.timestamp.desc(),LogEvent.id.desc()).offset(offset).limit(limit))
+    summary=statement.with_only_columns(LogEvent.timestamp,LogEvent.code,LogEvent.event,LogEvent.level,
+                                        LogEvent.connection,LogEvent.asset_id)
+    return {"file":file.data(),"assets":assets,"levels":levels,"events":page,
+            **summarize(db.execute(summary).yield_per(500))}
 
 @router.put("/logs/{id}/association")
 def associate_log(id:int,db:DB,incident_id:int|None=None):
@@ -368,36 +388,62 @@ def associate_log(id:int,db:DB,incident_id:int|None=None):
 
 
 @router.get("/tickets")
-def tickets(db:DB,status:str="",severity:str=""):
+def tickets(db:DB,status:str="",severity:str="",q:str="",priority:int|None=None,sort:str="recent"):
     statement=select(Ticket).order_by(Ticket.id.desc())
     if status:
         statement=statement.where(Ticket.status==status)
     if severity:
         statement=statement.where(Ticket.severity==severity)
+    if q.strip():
+        statement=statement.where(func.instr(func.lower(func.coalesce(Ticket.title,"")+" "+Ticket.description+" "+Ticket.team),q.strip().lower())>0)
+    jobs={job.id:job for job in db.scalars(select(TicketJob))}
+    output=[job_detail(row,jobs.get(row.id)) for row in db.scalars(statement)]
+    if priority:
+        output=[row for row in output if row["priority"]==priority]
+    output.sort(key=(lambda row:(row["priority"],-row["id"])) if sort=="priority" else
+                (lambda row:(row["updated"],row["id"])),reverse=sort!="priority")
     simulated = set(db.scalars(select(Escalation.ticket_id)))
-    return [{**row, "simulated": row["id"] in simulated} for row in records(db,statement)]
+    return [{**row, "simulated": row["id"] in simulated} for row in output]
 
 
 @router.get("/tickets/{id}")
 def ticket_detail(id:int,db:DB):
-    return get(db,Ticket,id).data()
+    return job_detail(get(db,Ticket,id),db.get(TicketJob,id),db)
 
 
 def write_ticket(db,payload,ticket=None):
     link = db.get(Escalation, ticket.incident_id) if ticket else None
     if link and link.ticket_id == ticket.id and payload.incident_id != ticket.incident_id:
         raise HTTPException(409, "An escalated ticket must stay linked to its original incident.")
-    get(db,Incident,payload.incident_id)
-    data=payload.model_dump()
+    incident=get(db,Incident,payload.incident_id) if payload.incident_id else None
+    if incident is None:
+        incident=Incident(title=payload.description[:120],description=payload.description,category="IT Support",
+                          severity=payload.severity,status="Open",synthetic=False)
+        db.add(incident)
+        db.flush()
+    data={**payload.model_dump(exclude={"priority_override","defer_analysis"}),"incident_id":incident.id}
     if ticket:
+        if "title" not in payload.model_fields_set:
+            data.pop("title",None)
         for key,value in data.items():
             setattr(ticket,key,value)
     else:
         ticket=Ticket(**data)
         db.add(ticket)
-    activity(db,"Support ticket saved",payload.incident_id)
+    job=db.get(TicketJob,ticket.id) if ticket.id else None
+    try:
+        if job is None or payload.priority_override is not None:
+            job=enqueue(db,ticket,payload.priority_override)
+            if payload.defer_analysis:
+                job.state="unprocessed"
+        else:
+            job.updated=now_for_ticket()
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from None
+    activity(db,"Support ticket saved",incident.id)
     db.commit()
-    return ticket.data()
+    wake.set()
+    return job_detail(ticket,job)
 
 
 @router.post("/tickets",status_code=201)
@@ -412,14 +458,14 @@ def update_ticket(id:int,payload:TicketInput,db:DB):
 
 @router.get("/settings")
 def get_settings(db:DB):
-    return {**settings(db),"configured":{name:bool(api_key(name)) for name in ("gemini","groq")},
-            "embedding_model":EMBEDDING_MODEL}
+    return {**settings(db),"configured":{name:bool(api_key(name)) for name in ("gemini","groq","openrouter")},
+            "embedding_model":EMBEDDING_MODEL,"connection_tests":db.get(Setting,2).values if db.get(Setting,2) else {}}
 
 
 @router.put("/settings")
 def change_settings(payload:AppSettings,db:DB):
     if payload.api_key and payload.provider=="offline":
-        raise HTTPException(400,"Select Gemini or Groq before supplying a key.")
+        raise HTTPException(400,"Select a provider before supplying a key.")
     db.merge(Setting(id=1,values=payload.model_dump()))
     db.commit()
     if payload.api_key:
@@ -428,19 +474,45 @@ def change_settings(payload:AppSettings,db:DB):
 
 
 @router.post("/settings/test")
-def provider_test(payload:AppSettings):
+def provider_test(payload:AppSettings,db:DB):
+    row = db.get(Setting,2)
+    values = dict(row.values) if row else {}
+    failure = None
     try:
         test_connection(payload.provider,payload.model,payload.api_key)
-    except ValueError as exc:
-        raise HTTPException(400,str(exc)) from None
-    return {"connected":True}
+    except ProviderError as exc:
+        failure = exc
+    values[payload.provider]={"model":payload.model,"connected":failure is None,"tested_at":now_for_ticket(),
+                              "error_code":failure.code if failure else None}
+    db.merge(Setting(id=2,values=values))
+    db.commit()
+    if failure:
+        raise HTTPException(400,str(failure))
+    return values[payload.provider]
 
+
+@router.post("/tickets/{id}/reanalyze")
+def reanalyze(id:int,db:DB):
+    try:
+        job=enqueue(db,get(db,Ticket,id))
+        db.commit()
+    except ValueError as exc:
+        raise HTTPException(409,str(exc)) from None
+    wake.set()
+    return job_detail(get(db,Ticket,id),job)
 
 @router.post("/demo/reset")
 def reset_demo(db:DB,background:BackgroundTasks,confirm:bool=False):
     if not confirm:
-        raise HTTPException(400,"Confirm that synthetic documents and logs will be reset.")
-    seed(db,reset=True)
+        raise HTTPException(400,"Confirm that synthetic records will be removed.")
+    immediate(db)
+    demo_runs = select(AgentRun.id).join(Investigation).join(Incident).where(
+        Incident.synthetic.is_(True), AgentRun.busy.is_(True))
+    demo_jobs = select(TicketJob.id).join(Ticket).join(Incident).where(
+        Incident.synthetic.is_(True), TicketJob.state == "running")
+    if db.scalar(demo_runs.limit(1)) or db.scalar(demo_jobs.limit(1)):
+        raise HTTPException(409,"Wait for active demo work to finish before clearing demo data.")
+    clear_demo(db)
     db.commit()
     background.add_task(index_current)
     return {"reset":True}

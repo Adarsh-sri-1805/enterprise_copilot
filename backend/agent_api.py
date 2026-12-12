@@ -2,18 +2,21 @@ import asyncio
 import json
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from backend.agent_db import AgentRun, Stage
 from backend.agent_runtime import (RunError, ensure_run, immediate, public_run, queue,
                                    saved_outputs, submit)
 from backend.db import (Activity, Asset, Conversation, Diagnostic, Hypothesis, Incident, Investigation,
                         Message, Resolution, Session, now)
-from backend.demo import ALL_CASES, BASE, asset_id
+from backend.demo import ALL_CASES, BASE, asset_id, seed
+from backend.sample_knowledge import seed_support_samples
 from backend.report import build_pdf
+from backend.support import intent
+from backend.operations import execute as execute_operation, parse_operation, targets
 from backend.schemas import Text
 
 router = APIRouter(prefix="/api")
@@ -43,10 +46,13 @@ def agent_state(db, conversation_id):
     return public_run(db, row)
 
 
-def incident_runs(db, id):
+def incident_runs(db, id, include_internal=False):
     output = []
     for row in db.execute(select(AgentRun).join(Investigation).where(Investigation.incident_id == id)
                           .order_by(AgentRun.id.desc())).scalars():
+        if not include_internal:
+            output.append(public_run(db,row))
+            continue
         stages = db.scalars(select(Stage).where(Stage.investigation_id == row.id).order_by(Stage.id)).all()
         output.append({**public_run(db, row), "stages": [stage.data() for stage in stages],
                        "hypotheses": saved_outputs(db, row.id, Hypothesis),
@@ -61,7 +67,66 @@ def demos():
             for index, (title, description, _) in enumerate(ALL_CASES)]
 
 
-@router.post("/copilot/launch", status_code=201)
+
+def local_operator(request: Request):
+    from urllib.parse import urlsplit
+
+    origin = request.headers.get("origin")
+    if origin and urlsplit(origin).hostname not in ("127.0.0.1","localhost","::1"):
+        raise HTTPException(403,"Use the local workbench origin for operator commands.")
+
+
+def continuation_conversation(db, operation, context_id):
+    target, _ = targets(db,operation,context_id)
+    candidate = db.scalar(select(AgentRun).join(Investigation).where(
+        Investigation.incident_id == target.id
+    ).order_by(AgentRun.id.desc()).limit(1))
+    if candidate is None:
+        raise HTTPException(404,"No existing investigation was found for this incident.")
+    if db.get(Investigation,candidate.id).state=="resolved":
+        raise HTTPException(409,"Reopen the resolved ticket before resuming its investigation.")
+    return db.get(Conversation,candidate.conversation_id)
+
+
+def route_message(db, row, conversation, incident, body, mode):
+    from backend.db import Ticket
+    from backend.ticket_jobs import enqueue, wake
+    import re
+    import time
+    from backend.provider import metric
+
+    started = time.monotonic()
+    metric("routing", started, route=mode)
+    operation = parse_operation(body or "", row.data_state.get("pending_operation")) if mode in ("question","investigate","status","operational") else None
+    if operation and operation.action == "continue":
+        return queue(db,row,"investigate")
+    if operation:
+        response = execute_operation(db,operation,incident.id,row)
+    elif mode == "greeting":
+        response = "Hello. Ask an IT question, describe an issue, or ask me to create a support ticket."
+    elif mode == "status":
+        match = re.search(r"\bTKT[- ]?(\d+)\b", body or "", re.I)
+        ticket = db.get(Ticket,int(match[1])) if match else db.scalar(
+            select(Ticket).where(Ticket.incident_id==incident.id).order_by(Ticket.id.desc()).limit(1))
+        response = f"Ticket TKT-{ticket.id:04d} is **{ticket.status}**. Assigned team: {ticket.team}." if ticket else "Enter the ticket ID, such as TKT-0001."
+    elif mode == "ticket":
+        issue = (body or incident.description).strip()
+        if incident.category == "Conversation":
+            incident.category = "IT Support"
+            incident.title = issue[:120]
+            incident.description = issue
+        ticket = db.scalar(select(Ticket).where(Ticket.incident_id==incident.id, Ticket.description==issue))
+        if ticket is None:
+            ticket = Ticket(incident_id=incident.id,description=issue,severity=incident.severity,status="Open",team="Service Desk",summary="")
+            db.add(ticket)
+            enqueue(db,ticket)
+            wake.set()
+        response = f"Saved [TKT-{ticket.id:04d}](#tickets?id={ticket.id}). You can follow its analysis on the Tickets page."
+    else:
+        return queue(db,row,mode)
+    db.add(Message(conversation_id=conversation.id,role="assistant",body=response))
+    return None
+@router.post("/copilot/launch", status_code=201, dependencies=[Depends(local_operator)])
 def launch(request: Launch):
     from datetime import timedelta
 
@@ -72,6 +137,8 @@ def launch(request: Launch):
                 index = request.demo - 1
                 if not 0 <= index < len(ALL_CASES):
                     problem("Demo scenario not found.", 404)
+                seed(db)
+                seed_support_samples(db)
                 title, description, _ = ALL_CASES[index]
                 incident = Incident(title=f"[Synthetic] {title}", description=description,
                                     asset_id=asset_id(index), category="VPN", severity="Medium", status="Open",
@@ -82,9 +149,13 @@ def launch(request: Launch):
                 incident = db.get(Incident, request.incident_id)
                 if not incident:
                     problem("Incident not found.", 404)
+            elif request.body and (operation := parse_operation(request.body)) and (operation.ticket is not None or operation.incident is not None):
+                incident, _ = targets(db,operation,None)
             elif request.body:
-                incident = Incident(title="Reported from Copilot", description=request.body,
-                                    category="Unclassified", severity="Medium", status="Open", asset_id=None)
+                topic = intent(request.body)
+                initial_title = "Reported from Copilot" if topic in ("investigate","ticket") else request.body[:90]
+                incident = Incident(title=initial_title, description=request.body,
+                                    category="Unclassified" if topic in ("investigate","ticket") else "Conversation", severity="Medium", status="Open", asset_id=None)
                 db.add(incident)
                 db.flush()
             else:
@@ -93,28 +164,37 @@ def launch(request: Launch):
                 if not db.get(Asset, request.asset_id) or request.demo is not None:
                     problem("Select a valid device for this report.", 422)
                 incident.asset_id = request.asset_id
-            conversation = Conversation(title=incident.title, incident_id=incident.id)
-            db.add(conversation)
-            db.flush()
+            operation = parse_operation(request.body or "")
+            if operation and operation.action=="continue":
+                conversation = continuation_conversation(db,operation,incident.id)
+                incident = db.get(Incident,conversation.incident_id)
+            else:
+                conversation = Conversation(title=incident.title, incident_id=incident.id)
+                db.add(conversation)
+                db.flush()
             row = ensure_run(db, conversation)
             body = request.body or incident.description
             db.add(Message(conversation_id=conversation.id, role="operator", body=body))
             db.add(Activity(incident_id=incident.id, event="Copilot investigation opened"))
             result = conversation.data()
             try:
-                cfg = queue(db, row, "investigate")
+                mode = intent(body) if request.body and not request.demo else "investigate"
+                operation = parse_operation(body) if not request.demo else None
+                if operation:
+                    mode = "investigate" if operation.action == "continue" else "operational"
+                cfg = route_message(db, row, conversation, incident, body, mode)
             except RunError as exc:
                 cfg = None
-                row.data_state = {**row.data_state, "error": str(exc), "retry_mode": "investigate"}
+                row.data_state = {**row.data_state, "error": str(exc), "retry_mode": mode}
             id = row.id
     except RunError as exc:
         problem(str(exc))
     if cfg:
-        submit(id, "investigate", cfg)
+        submit(id, mode, cfg)
     return result
 
 
-@router.post("/conversations/{id}/commands")
+@router.post("/conversations/{id}/commands", dependencies=[Depends(local_operator)])
 def command(id: int, request: Command):
     action = request.action
     mode = None
@@ -124,6 +204,10 @@ def command(id: int, request: Command):
             conversation = db.get(Conversation, id)
             if not conversation:
                 problem("Conversation not found.", 404)
+            routed_operation = parse_operation(request.body or "") if action in ("question","answer") else None
+            if routed_operation and routed_operation.action == "continue":
+                conversation = continuation_conversation(db,routed_operation,conversation.incident_id)
+                id = conversation.id
             row = ensure_run(db, conversation)
             run = db.get(Investigation, row.id)
             incident = db.get(Incident, run.incident_id)
@@ -185,7 +269,16 @@ def command(id: int, request: Command):
                     problem("There is no failed or interrupted operation to retry.")
                 mode = state.get("retry_mode") or "investigate"
             else:
-                mode = "question" if action == "question" else "investigate"
+                import re
+
+                operation = parse_operation(request.body or "", state.get("pending_operation"))
+                mode = intent(request.body) if action == "question" and request.body else "investigate"
+                if operation:
+                    mode = "investigate" if operation.action=="continue" else "operational"
+                elif request.body and incident.category != "Conversation" and re.search(
+                    r"\b(logs? (?:show|report)|new evidence|diagnostic result|still (?:failing|disconnecting)|did not fix)\b", request.body, re.I
+                ):
+                    mode = "investigate"
                 if action in ("question", "answer") and not request.body:
                     problem("Enter a message.", 422)
                 if action == "answer" and run.state not in ("needs_details", "needs_logs"):
@@ -196,16 +289,36 @@ def command(id: int, request: Command):
                     incident.asset_id = request.asset_id
                 if request.body:
                     db.add(Message(conversation_id=id, role="operator", body=request.body))
-                if mode == "investigate" and run.state in ("awaiting_verification", "resolved"):
+                if mode == "investigate" and run.state == "resolved":
                     problem("Finish verification before starting a new investigation on this conversation.")
-            if mode:
-                cfg = queue(db, row, mode)
-            result = public_run(db, row)
-        if mode:
+            cfg = route_message(db, row, conversation, incident, request.body, mode) if mode else None
+            result = {**public_run(db, row),"conversation_id":conversation.id}
+        if mode and cfg:
             submit(result["id"], mode, cfg)
         return result
     except RunError as exc:
         problem(str(exc), 400)
+
+
+def assistant_lifecycle(db, run_id):
+    """Expose user-facing stages from the current operation only."""
+    latest_queue = select(func.max(Stage.id)).where(
+        Stage.investigation_id == run_id, Stage.label == "Queued"
+    ).scalar_subquery()
+    labels = {
+        "Queued": "Request received",
+        "Checking available information": "Checking available information",
+        "Investigating the issue": "Investigating the issue",
+        "Checking the evidence": "Checking the evidence",
+        "Creating a response": "Creating a response",
+        "Preparing a solution": "Preparing a solution",
+        "Verifying recovery": "Verifying recovery",
+        "Escalated to local support": "Creating a support ticket",
+    }
+    rows = db.scalars(select(Stage).where(
+        Stage.investigation_id == run_id, Stage.id >= latest_queue, Stage.label.in_(labels)
+    ).order_by(Stage.id))
+    return [{"id": row.id, "label": labels[row.label]} for row in rows]
 
 
 @router.get("/conversations/{id}/events")
@@ -217,10 +330,7 @@ async def events(id: int, request: Request):
     def snapshot():
         with Session() as db:
             status = agent_state(db, id)
-            stages = [] if not status else db.scalars(
-                select(Stage).where(Stage.investigation_id == status["id"]).order_by(Stage.id.desc()).limit(60)
-            ).all()
-            return {"run": status, "stages": [row.data() for row in reversed(stages)]}
+            return {"run": status, "stages": assistant_lifecycle(db, status["id"]) if status else []}
 
     async def stream():
         from starlette.concurrency import run_in_threadpool
@@ -245,7 +355,7 @@ def report(id: int):
         incident = db.get(Incident, id)
         if not incident:
             problem("Incident not found.", 404)
-        data = build_pdf(db, incident, incident_runs(db, id))
+        data = build_pdf(db, incident, incident_runs(db, id, include_internal=True))
     return Response(data, media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="INC-{id:04d}-report.pdf"'})
 

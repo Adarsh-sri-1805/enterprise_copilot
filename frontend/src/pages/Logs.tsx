@@ -1,4 +1,4 @@
-﻿import { useState } from 'react'
+import { useState } from 'react'
 import { Search,Upload } from 'lucide-react'
 import { api,params } from '../api'
 import { useAction,useQuery } from '../hooks'
@@ -11,7 +11,8 @@ export function Logs({route,go,notify}:{route:URLSearchParams;go:(path:string)=>
   const files=useQuery<LogFile[]>('/logs'),incidents=useQuery<Incident[]>('/incidents')
   const [q,setQ]=useState(''),[asset,setAsset]=useState(''),[level,setLevel]=useState(''),[connection,setConnection]=useState(''),[offset,setOffset]=useState(0)
   const id=route.get('id')??files.data?.[0]?.id
-  const detail=useQuery<LogDetail>(id?'/logs/'+id+params({q,asset,level,connection,offset}):null)
+  const [code,setCode]=useState(''),[since,setSince]=useState('')
+  const detail=useQuery<LogDetail>(id?'/logs/'+id+params({q,asset,level,connection,offset,code,...(since?{since:new Date(since).toISOString()}:{})}):null)
   const data=detail.data
   const action=useAction(notify)
   return <><Heading title="Log analyzer" description="Inspect connection events, error patterns and device activity.">
@@ -24,13 +25,13 @@ export function Logs({route,go,notify}:{route:URLSearchParams;go:(path:string)=>
     <Card><div className="filters"><label className="search"><Search size={16}/><input aria-label="Search log events" placeholder="Search events, messages or error codes" value={q} onChange={e=>{setQ(e.target.value);setOffset(0)}}/></label>
       <Select placeholder="All devices" items={data?.assets??(asset?[asset]:[])} value={asset} onChange={x=>{setAsset(x);setOffset(0)}}/>
       <Select placeholder="All levels" items={data?.levels??(level?[level]:[])} value={level} onChange={x=>{setLevel(x);setOffset(0)}}/>
-      <Select placeholder="All connection states" items={['connected','disconnected','unknown']} value={connection} onChange={x=>{setConnection(x);setOffset(0)}}/>
+      <input aria-label="Error code" placeholder="Exact error code" value={code} onChange={e=>{setCode(e.target.value);setOffset(0)}}/><input type="datetime-local" aria-label="From timestamp" value={since} onChange={e=>{setSince(e.target.value);setOffset(0)}}/><Select placeholder="All connection states" items={['connected','disconnected','unknown']} value={connection} onChange={x=>{setConnection(x);setOffset(0)}}/>
     </div></Card>
     {!data?<State loading={detail.loading} error={detail.error}/>:<>
       <div className="grid-pair"><Card title="Event timeline"><Trend data={data.timeline} area/></Card><Card title="Error distribution"><Trend data={data.errors}/></Card></div>
       <Card title="Detected patterns">{data.patterns.length?<div className="actions wrap">{data.patterns.map(item=><span className="pattern" key={item.label}>{item.label} <strong>{item.count}</strong></span>)}</div>:<State text="No matching error or recovery patterns."/>}</Card>
       <Card title="Event preview" action={<span className="muted">{data.total} events · {data.connection_events} connection events</span>}><Table headers={['Timestamp (UTC)','Device','Level','Event','Error code','Connection','Message']} rows={data.events.map(x=>[<span className="mono">{x.timestamp.slice(0,19).replace('T',' ')}</span>,x.asset_id,<Badge>{x.level}</Badge>,x.event,x.code||'—',x.connection,x.message])}/>
-        {data.total>100&&<footer className="actions end pagination"><Button disabled={!offset} onClick={()=>setOffset(offset-100)}>Previous</Button><span>{offset+1}–{Math.min(offset+100,data.total)}</span><Button disabled={offset+100>=data.total} onClick={()=>setOffset(offset+100)}>Next</Button></footer>}
+        {data.total>30&&<footer className="actions end pagination"><Button disabled={!offset} onClick={()=>setOffset(offset-30)}>Previous</Button><span>{offset+1}–{Math.min(offset+30,data.total)}</span><Button disabled={offset+30>=data.total} onClick={()=>setOffset(offset+30)}>Next</Button></footer>}
       </Card>
     </>}
   </>}

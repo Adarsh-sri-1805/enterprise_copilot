@@ -1,4 +1,4 @@
-import { Findings,Recommendation,Timeline } from '../components/investigation'
+import { Recommendation } from '../components/investigation'
 import { useState } from 'react'
 import { Download, Plus, Search, Upload } from 'lucide-react'
 import { api,params } from '../api'
@@ -65,17 +65,22 @@ export function Incidents({route,go,notify}:{route:URLSearchParams;go:(path:stri
     {!item?<State loading={detail.loading} error={detail.error}/>:<div className="form-grid">
       <div className="actions"><span className="mono">{num(item.id)}</span><Badge>{item.status}</Badge><Badge>{item.severity}</Badge></div>
       <p>{item.description}</p><p className="muted">{item.asset?item.asset.id+' · '+item.asset.os+' · VPN '+item.asset.client:'No device assigned'}</p>
-      <Card title="Log attachments" action={<Button onClick={()=>go('logs?upload=1&incident='+item.id)}><Upload size={15}/> Attach logs</Button>}>
-        {item.logs.length?<ul className="plain-list">{item.logs.map(x=><li key={x.id}><a className="text-link" href={'#logs?id='+x.id}>{x.name}</a></li>)}</ul>:<State text="No files attached."/>}
+      <Card title="Log attachments" action={item.investigations[0]?.conversation_id&&<a className="text-link" href={'#copilot?id='+item.investigations[0].conversation_id}>Open investigation</a>}>
+        <form className="actions wrap" onSubmit={async e=>{
+          e.preventDefault()
+          const form=new FormData(e.currentTarget)
+          form.set('incident_id',String(item.id))
+          if(await action.run(()=>api('/logs','POST',form),'Log attached'))detail.reload()
+        }}><input aria-label="Select incident log" name="file" type="file" accept=".csv,.json,.txt,.log" required/>
+          <Button disabled={action.busy}><Upload size={15}/> Attach log</Button></form>
+        {item.logs.length?<ul className="plain-list">{item.logs.map(x=><li key={x.id}><span>{x.name}</span></li>)}</ul>:<State text="No files attached."/>}
       </Card>
       <Card title="Activity">{item.history.length?<ul className="plain-list">{item.history.map(x=><li key={x.id}>{x.event} <small className="muted">{date(x.created)}</small></li>)}</ul>:<State text="No activity recorded."/>}</Card>
             <Card title="Evidence"><EvidenceList items={item.evidence}/></Card>
       {item.investigations.map(run=><div className="side-stack" key={run.id}>
-        <Card title={'Investigation '+run.id} action={<Badge>{run.state.replaceAll('_',' ')}</Badge>}>
-          <Timeline items={run.stages}/>
-        </Card>
-        <Findings hypotheses={run.hypotheses} diagnostics={run.diagnostics} evidence={item.evidence}/>
+        <p className="muted">Support status · {run.state.replaceAll("_"," ")}</p>
         {run.proposal&&<Card title="Resolution"><Recommendation proposal={run.proposal} evidence={item.evidence} run={run}/></Card>}
+        {!run.proposal&&run.verification&&<Card title="Recovery"><p>{run.verification.result==='user-confirmed'?'Operator-confirmed':run.verification.result}</p><p>{run.verification.detail}</p></Card>}
       </div>)}
       <div><a className="button button-outline" href={'/api/incidents/'+item.id+'/report'} download><Download size={15}/> Download PDF report</a></div>
       <footer className="actions end"><Button variant="danger" onClick={()=>setRemove(true)}>Delete</Button><Button variant="primary" onClick={()=>setEdit(true)}>Edit incident</Button></footer>

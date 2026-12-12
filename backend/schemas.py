@@ -27,17 +27,23 @@ class MessageInput(BaseModel):
 
 
 class TicketInput(BaseModel):
-    incident_id: int
+    defer_analysis: bool=False
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] | None=None
+    incident_id: int|None=None
+    priority_override: int|None=Field(None,ge=1,le=4)
     severity: Severity="Medium"
     description: Text
-    status: Literal["Open","Assigned","Waiting","Closed"]="Open"
+    status: Literal["Open","Assigned","Waiting","Closed","Investigating","Awaiting Information","Awaiting Action","Resolved","Escalated"]="Open"
     team: Text="Network Operations"
     summary: str=""
 
 
 class AppSettings(BaseModel):
-    provider: Literal["offline","gemini","groq"]="offline"
-    model: str=Field("",pattern=r"^[A-Za-z0-9_.:/-]{0,150}$")
+    provider: Literal["offline","gemini","groq","openrouter"]="offline"
+    model: str=Field("",pattern=r"^[A-Za-z0-9_.:/+@-]{0,150}$")
+    chat_model: str=Field("",pattern=r"^[A-Za-z0-9_.:/+@-]{0,150}$")
+    fallback_provider: Literal["gemini","groq","openrouter"] | None=None
+    fallback_model: str=Field("",pattern=r"^[A-Za-z0-9_.:/+@-]{0,150}$")
     chunk_size: int=Field(900,ge=200,le=1400)
     overlap: int=Field(120,ge=0,le=400)
     top_k: int=Field(5,ge=1,le=20)
@@ -46,6 +52,8 @@ class AppSettings(BaseModel):
 
     @model_validator(mode="after")
     def check_overlap(self):
+        if self.fallback_provider and (self.fallback_provider == self.provider or not self.fallback_model):
+            raise ValueError("Choose a different fallback provider and enter its model ID.")
         if self.overlap>=self.chunk_size:
             raise ValueError("Overlap must be smaller than chunk size.")
         return self

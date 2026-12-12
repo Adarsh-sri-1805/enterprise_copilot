@@ -1,61 +1,120 @@
-# Enterprise IT Incident Intelligence & Resolution Copilot
+﻿# Enterprise IT Incident Intelligence & Resolution Copilot
 
-A local React and FastAPI workbench for VPN incident investigation. It includes incident and ticket management, persistent conversations, document and historical incident retrieval, log analysis, approval and recovery tracking, and downloadable PDF reports.
+A local IT operations workbench for investigating VPN disconnects. It combines a React interface, a FastAPI backend, CrewAI workflows, and a SQLite database. Use it to study how an assistant can answer a knowledge question, investigate evidence, recommend a fix, verify recovery, and manage the associated ticket.
 
-## Install and start on Windows
+## What you can do
 
-Use Python 3.12, uv, and Node 22.12+ or Node 24. From the project root:
+| Page | What to try |
+| --- | --- |
+| Dashboard | See current issues, ticket priorities, resolution trends, and activity calculated from saved records. Open the underlying records from the dashboard. |
+| AI Assistant | Ask a support question, report a problem, attach logs, or give a ticket command. Follow the investigation lifecycle at the bottom of the conversation. |
+| Incidents | Review affected assets, open investigation history, attach evidence, and download an incident PDF. |
+| Tickets | Create, assign, reprioritize, or reanalyze a ticket. Open its linked investigation and respond to outstanding questions. |
+| Knowledge Base | Upload and search PDF, DOCX, Markdown, and UTF-8 text documents. |
+| Settings | Select an AI provider and model, test connectivity, manage retrieval settings, or clear demo records. |
+
+## Run locally on Windows
+
+Install Python 3.12 through [uv](https://docs.astral.sh/uv/) and use Node.js 22.12+ or 24. Run these commands from the repository root.
 
 ```powershell
 uv python install 3.12
 uv venv --python 3.12 .venv
 uv pip install --python .venv/Scripts/python.exe --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -r requirements.txt
-Copy-Item backend/.env.example backend/.env
+if (-not (Test-Path backend/.env)) { Copy-Item backend/.env.example backend/.env }
 .\.venv\Scripts\python.exe -m uvicorn backend.api:app --host 127.0.0.1 --port 8000
 ```
 
-In a second terminal:
+Start the frontend in a second terminal from the repository root.
 
 ```powershell
-Set-Location frontend
-npm.cmd ci
-npm.cmd run dev -- --port 5173
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run dev -- --port 5173
 ```
 
-Open http://127.0.0.1:5173. The Vite proxy connects to FastAPI on port 8000. Open http://127.0.0.1:8000/docs for the API. Run `npm.cmd run build` in `frontend` to build production assets.
+Open the [workbench](http://127.0.0.1:5173) or the [interactive API documentation](http://127.0.0.1:8000/docs). Vite forwards frontend API requests to FastAPI. To type-check and build the frontend, run `npm.cmd --prefix frontend run build`.
 
-## Configure a provider
+### Configure an AI provider
 
-Set `COPILOT_PROVIDER` to `gemini` or `groq` in `backend/.env`, then set the matching `GEMINI_API_KEY` / `GEMINI_MODEL` or `GROQ_API_KEY` / `GROQ_MODEL`. Use a chat model ID available to your account. If Settings already has a provider saved, update it there and use **Test connection**. Keys entered in Settings stay on the backend until restart. The backend reads `.env` at the project root first and uses `backend/.env` for values still unset. Restart the backend after editing either file. AI execution requires a working model and key. Offline incident, retrieval, log and ticket features remain available.
+Edit your local `backend/.env`. Both committed examples contain blank credentials. Choose a chat model ID available to your provider account.
 
-The CPU embedding model may download weights on first use. If weights are already cached and the network is restricted, set `HF_HUB_OFFLINE=1` before starting the backend. SQLite defaults to `runtime/workbench.sqlite3` and FAISS indexes to `runtime/vector-index`.
+| Provider | `COPILOT_PROVIDER` | Required variables |
+| --- | --- | --- |
+| OpenRouter | `openrouter` | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` |
+| Gemini | `gemini` | `GEMINI_API_KEY`, `GEMINI_MODEL` |
+| Groq | `groq` | `GROQ_API_KEY`, `GROQ_MODEL` |
 
-## Investigate and resolve
+Restart FastAPI after editing the environment. If Settings already has a saved selection, update it there and click **Test connection**. Existing process environment values take precedence over both dotenv files, and an optional root `.env` takes precedence over `backend/.env`. Keys entered through Settings are kept in backend memory until restart.
 
-1. Open **AI Copilot → New investigation**. Describe a problem or choose an existing incident. Select an affected device if known.
-2. Watch the live stage timeline. Supply requested details or attach logs and reconsider the evidence. Ask follow-up questions about saved findings without restarting the full run.
-3. Review hypotheses, traceable citations, simulated diagnostic results and the recommendation. Approve a demo action or mark a manual action complete.
-4. Choose **Verify recovery**. For operator incidents, attach post-action telemetry with timestamps after the action was recorded. If telemetry is unavailable, explicitly describe observed recovery to record an operator-confirmed result.
-5. Review the local support ticket when the investigation escalates. Download the persisted PDF from **Incident Details**.
+The default offline mode supports manual record management, document search, and log handling. AI-generated answers and investigations require provider access. The CPU embedding model may download weights on first use. With cached weights, set `HF_HUB_OFFLINE=1` to keep embedding-model loading offline.
 
-**Run demo** on the Dashboard or Copilot opens any of the twelve synthetic VPN scenarios. Try **Upgrade blocked** for client remediation, **Expired credentials and unstable link** for competing causes, or **Unexplained disconnect** for insufficient evidence. Demo replay applies only after approval and only when the simulated action addresses the observed fault signatures. The after-telemetry stays outside initial retrieval and the public log list. Settings can reload the bundled evidence without deleting operator records or uploads.
+## Walk through a VPN incident
 
-## CrewAI and storage
+1. Start with a fresh database or select **Run demo** to load labeled synthetic data. **Expired credentials and unstable link** illustrates why an investigation can need to compare multiple plausible causes. See the [dataset guide](datasets/README.md).
+2. Open the issue in **AI Assistant**. Answer the requested questions or attach relevant logs in the same conversation so the next step uses the saved context.
+3. Review the recommended action and cited evidence. Approve the demo action or record completion of the manual fix. For a real incident, someone performs the fix outside the workbench.
+4. Choose **Verify recovery**. For telemetry verification, attach logs collected after the action. If the operator observed recovery without telemetry, record that observation explicitly. If the issue persists, add the latest evidence and request another recommendation or escalate.
+5. Track the linked record in **Tickets** and check its status on the **Dashboard**. Download the saved PDF from **Incident Details**.
 
-- `backend/agent_flow.py` defines the intake, retrieval, investigation, diagnostic and resolution agents, structured tasks, bounded Crews, and conditional Flow routes. The action Flow exposes approval-gated recovery and local ticket creation.
-- `backend/agent_runtime.py` stores stage progress, evidence references, approvals, outcomes and escalation in SQLite. The SSE route reads this journal. After restart, interrupted work can be retried from its persisted conversation.
-- Existing backend services cover FAISS retrieval, historical similarity, asset inventory and log correlation. Agent tools are scoped to the associated incident. Synthetic evaluation labels are outside agent context.
-- `frontend/src` contains the seven workbench pages. The Knowledge Base imports PDF, DOCX, Markdown and UTF-8 text.
+### Practice operational commands
 
-Log uploads accept CSV or a JSON array with `timestamp,asset_id,level,event,message` and optional `code,connection`. TXT and LOG use pipe-delimited fields in this order:
+Use IDs from the current workspace. Commands such as `Assign TKT-0002 to Network Infrastructure` and `Set priority of TKT-0002 to P2` run through validated database operations. This sample illustrates closing two linked records.
 
 ```text
-2026-10-05T09:20:00Z | SYN-001 | WARN | CLIENT_UNSUPPORTED | CLIENT_UNSUPPORTED | unknown | Client is below the supported baseline
+Close TKT-0002 and INC-0002. Root cause: outdated VPN client; Corrective action: upgraded the client; Recovery: confirmed stable access after reconnecting.
 ```
 
-Use ISO 8601 timestamps with an offset and `connected`, `disconnected` or `unknown` for connection state.
+If the cause, action, or recovery confirmation is missing, the Assistant asks for it in the same conversation. Check the saved ticket and incident status to verify closure. An operator recovery observation without a closure command is recorded separately.
 
-## Limitations
+### Try your own data
 
-The workbench is designed for a single local backend process. Cancellation takes effect between bounded provider calls. Diagnostic tools read saved assets and telemetry. Recovery checks and local ticketing do not access enterprise systems. Gemini or Groq receives the incident context, supplied notes and selected evidence when AI execution is enabled. Image-only PDFs require OCR before import.
+A fresh database starts empty. Demo fixtures remain in the repository for study and load into SQLite only when requested. **Settings → Clear demo data** removes demo records. The supplied evaluation answers remain separate from evidence passed to the agents.
 
+CSV and JSON-array logs use `timestamp`, `asset_id`, `level`, `event`, and `message`, with optional `code` and `connection`. TXT and LOG accept pipe-delimited records in the order below. Use ISO 8601 timestamps with a timezone offset and a connection state of `connected`, `disconnected`, or `unknown`.
+
+```text
+2026-10-05T09:20:00Z | DEVICE-001 | WARN | CLIENT_UNSUPPORTED | CLIENT_UNSUPPORTED | unknown | Client is below the supported baseline
+```
+
+Knowledge ingestion extracts text, stores document sections, and indexes embeddings in the background. Default document limits are 30 MB, 750 PDF pages, and two million extracted characters. Configure them with `KNOWLEDGE_UPLOAD_MB`, `KNOWLEDGE_MAX_PAGES`, and `KNOWLEDGE_MAX_CHARS`. Image-only PDFs require OCR before import.
+
+## Study the architecture
+
+Three request paths illustrate where model reasoning, retrieval, and deterministic code fit.
+
+```mermaid
+flowchart LR
+    UI[React workbench] --> API[FastAPI]
+    API --> Route[Intent routing]
+    Route -->|Support question| RAG[Retrieve and rank knowledge]
+    RAG --> Support[IT Support Agent]
+    Route -->|Investigation| Flow[CrewAI Flow]
+    Flow --> Checks[Run evidence checks]
+    Checks --> Result[Compare causes and recommend an action]
+    Route -->|Explicit record update| Ops[Validate and persist operation]
+    API -->|New ticket| Queue[Persistent ticket queue]
+    Queue --> Triage[Ticket Management Agent]
+    Triage -->|Technical investigation needed| Flow
+    Ops --> DB[(SQLite)]
+    Queue --> DB
+    Result --> DB
+```
+
+| Concept | Read the code | What to follow |
+| --- | --- | --- |
+| Intent routing | [agent_api.py](backend/agent_api.py), [support.py](backend/support.py) | How a question, investigation, or explicit record update takes a different path. |
+| Retrieval-augmented generation | [retrieval.py](backend/retrieval.py), [workflow.py](backend/workflow.py) | How Sentence Transformers and FAISS find candidate passages, then reranking and deduplication narrow what reaches the model. |
+| Agent roles and tool execution | [crew_tasks.py](backend/crew_tasks.py), [agent_flow.py](backend/agent_flow.py), [agent_telemetry.py](backend/agent_telemetry.py) | How the Investigation and Resolution Agent plans checks and uses their recorded results to compare candidate causes. |
+| Durable job processing | [ticket_jobs.py](backend/ticket_jobs.py), [agent_runtime.py](backend/agent_runtime.py) | How ticket analysis is queued, resumed, and reflected in the investigation timeline. |
+| Operational writes | [operations.py](backend/operations.py), [db.py](backend/db.py) | How requests validate record IDs, transitions, and closure facts before committing changes. |
+| UI and reporting | [frontend/src](frontend/src), [dashboard.py](backend/dashboard.py), [report.py](backend/report.py) | How dashboard aggregates, persisted lifecycle updates, and PyMuPDF reports reach the operator. |
+
+Compare a support question with a closure command. The support answer depends on retrieved context and model output. Closure depends on confirmed operator facts and validated SQLite writes. Compare both with a technical investigation, where executing a diagnostic, recommending a fix, and verifying recovery are separate events.
+
+SQLite defaults to `runtime/workbench.sqlite3`. FAISS indexes live under `runtime/vector-index`. The [CrewAI implementation guide](CREWAI_IMPLEMENTATION.md) explains the three agent roles, conditional routing, provider fallback, and timing logs. The [final implementation report](FINAL_IMPLEMENTATION_REPORT.md) records the smoke checks and remaining verification gaps.
+
+## Local use and repository hygiene
+
+The workbench runs as a single local backend process. Diagnostics use stored assets and uploaded telemetry. Ticketing and recovery checks operate within the workbench. AI calls send incident context, user notes, and selected evidence to the configured provider, so use synthetic examples or approved data.
+
+Commit source code, pinned dependency files, documentation, and `.env.example` templates. Git ignores local `.env` files, SQLite databases, vector indexes, Python environments, and frontend build output. Before committing, use `git status --short` and `git diff --cached --stat` to review what is included.

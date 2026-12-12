@@ -154,6 +154,7 @@ class Evidence(Base):
 
 class Ticket(Record):
     __tablename__="tickets"
+    title: Mapped[str | None]
     incident_id: Mapped[int]=mapped_column(ForeignKey("incidents.id",ondelete="CASCADE"),index=True)
     severity: Mapped[str]
     description: Mapped[str]

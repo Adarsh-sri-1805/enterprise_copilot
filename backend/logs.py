@@ -1,11 +1,21 @@
-﻿import csv
+import csv
 import io
 import json
 from collections import Counter
 from datetime import timezone
 from pathlib import Path
 
-from backend.db import LogEvent
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import Mapped, mapped_column
+
+from backend.db import Base, LogEvent
+
+
+class LogUpload(Base):
+    __tablename__ = "log_upload_digests"
+    digest: Mapped[str] = mapped_column(primary_key=True)
+    scope: Mapped[int] = mapped_column(primary_key=True)
+    file_id: Mapped[int] = mapped_column(ForeignKey("log_files.id", ondelete="CASCADE"))
 from backend.schemas import LogInput
 
 UP={"TUNNEL_UP","RECOVERY_OK","ACCESS_OK"}
@@ -71,11 +81,17 @@ def store(db,file,events):
 
 
 def summarize(events):
-    errors=Counter(e.code or e.event for e in events if e.level in ("WARN","WARNING","ERROR","CRITICAL"))
-    timeline=Counter(e.timestamp[:13]+":00" for e in events)
+    errors=Counter()
+    timeline=Counter()
+    total=connection_events=0
     signals=Counter()
     disconnects=Counter()
     for e in events:
+        total+=1
+        timeline[e.timestamp[:13]+":00"]+=1
+        connection_events+=e.connection!="unknown"
+        if e.level in ("WARN","WARNING","ERROR","CRITICAL"):
+            errors[e.code or e.event]+=1
         codes={e.code,e.event}
         if e.connection=="disconnected" and e.event!="USER_LOGOFF":
             disconnects[e.asset_id]+=1
@@ -85,8 +101,8 @@ def summarize(events):
     repeated=sum(count for count in disconnects.values() if count>1)
     if repeated:
         signals["Repeated disconnections"]=repeated
-    return {"total":len(events),"errors":[{"label":key,"count":n} for key,n in errors.most_common()],
+    return {"total":total,"errors":[{"label":key,"count":n} for key,n in errors.most_common()],
             "timeline":[{"label":key,"count":n} for key,n in sorted(timeline.items())],
             "patterns":[{"label":key,"count":n} for key,n in sorted(signals.items())],
-            "connection_events":sum(e.connection!="unknown" for e in events)}
+            "connection_events":connection_events}
 

@@ -1,8 +1,8 @@
 ﻿from datetime import datetime,timedelta,timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
-from backend.db import Activity, Asset, Document, Historical, Incident, LogFile
+from backend.db import Activity, Asset, Document, Evidence, Historical, Incident, LogFile, Setting
 from backend.logs import store
 from backend.retrieval import add_document
 from backend.schemas import LogInput
@@ -22,14 +22,50 @@ FAILURES={**EVENTS,"GATEWAY_UNREACHABLE":"Managed gateway did not respond to con
           "CREDENTIAL_EXPIRED":"Identity provider reported expired credentials"}
 
 
-def seed(db,reset=False):
-    initialized=db.get(Asset,"SYN-001") is not None
-    if initialized and not reset:
+DEMO_SETTING = 4
+
+
+def clear_demo(db):
+    demo_ids = select(Incident.id).where(Incident.synthetic.is_(True))
+    db.execute(delete(Activity).where(Activity.incident_id.in_(demo_ids)))
+    db.execute(delete(Activity).where(Activity.event.in_(
+        ["Synthetic dataset loaded", "Synthetic evidence reset"])))
+    db.execute(delete(Incident).where(Incident.synthetic.is_(True)))
+    db.execute(delete(Evidence).where(
+        ((Evidence.kind == "knowledge") & Evidence.content["document_id"].as_integer().in_(
+            select(Document.id).where(Document.synthetic.is_(True))))
+        | (Evidence.kind.in_(["log", "recovery"]) & Evidence.content["file_id"].as_integer().in_(
+            select(LogFile.id).where(LogFile.synthetic.is_(True))))
+    ))
+    db.execute(delete(Document).where(Document.synthetic.is_(True)))
+    db.execute(delete(LogFile).where(LogFile.synthetic.is_(True)))
+    asset_ids = list(db.scalars(select(Asset.id).where(
+        Asset.id.in_([asset_id(i) for i in range(20)]), Asset.owner.like("Demo User %")
+    )))
+    for i in range(40):
+        sample = select(Historical.id).where(
+            Historical.asset_id == asset_id(i % len(ALL_CASES)),
+            Historical.created == (BASE - timedelta(days=45-i)).isoformat(),
+            Historical.symptoms == ALL_CASES[i % len(ALL_CASES)][0],
+        )
+        db.execute(delete(Evidence).where(
+            Evidence.kind == "historical", Evidence.content["id"].as_integer().in_(sample)
+        ))
+        db.execute(delete(Historical).where(Historical.id.in_(sample)))
+    db.execute(delete(Evidence).where(Evidence.kind == "asset",
+                                     Evidence.content["id"].as_string().in_(asset_ids)))
+    db.execute(update(Incident).where(Incident.asset_id.in_(asset_ids)).values(asset_id=None))
+    db.execute(delete(Asset).where(
+        Asset.id.in_(asset_ids), Asset.owner.like("Demo User %"),
+        ~Asset.id.in_(select(Historical.asset_id)),
+    ))
+    db.execute(delete(Setting).where(Setting.id.in_([3, DEMO_SETTING])))
+
+
+def seed(db):
+    """Load the bundled corpus on demand, without creating unrelated incidents."""
+    if db.get(Setting, DEMO_SETTING):
         return
-    if reset:
-        for model in (Document,LogFile):
-            db.execute(delete(model).where(model.synthetic.is_(True)))
-        db.execute(delete(Historical))
     for i in range(20):
         if db.get(Asset,asset_id(i)) is None:
             db.add(Asset(id=asset_id(i),owner=f"Demo User {i+1:02d}",os="Windows 11" if i%3 else "macOS 15",
@@ -38,20 +74,11 @@ def seed(db,reset=False):
     for _,title,text in DOCUMENTS+EXTRA_DOCS:
         if db.scalar(select(Document.id).where(Document.title==title)) is None:
             add_document(db,title,"VPN", [{"source":"Runbook","text":text}], True)
-    for i,(title,description,code) in enumerate(ALL_CASES):
-        name=f"[Synthetic] {title}"
-        incident=db.scalar(select(Incident).where(Incident.synthetic.is_(True), Incident.title==name))
+    for i,(_,_,code) in enumerate(ALL_CASES):
         time=BASE+timedelta(days=i)
-        if incident is None and not initialized:
-            status=("Open","Investigating","Awaiting Confirmation","Resolved","Escalated")[i%5]
-            incident=Incident(title=name,description=description,category="VPN",severity=("Medium","High","Low")[i%3],
-                              asset_id=asset_id(i),status=status,created=time.isoformat(),
-                              occurred=(time+timedelta(minutes=20)).isoformat(),synthetic=True)
-            db.add(incident)
-            db.flush()
         for phase in ("before","after"):
             file=LogFile(name=f"Synthetic {asset_id(i)} · {phase} resolution",synthetic=True,
-                         incident_id=incident.id if incident and phase=="before" else None)
+                         incident_id=None)
             db.add(file)
             events=[]
             for j in range(25):
@@ -93,5 +120,6 @@ def seed(db,reset=False):
         }
         db.add(Historical(asset_id=asset_id(index),symptoms=title,error_code=code,description=description,
                           resolution=remedies[code],created=(BASE-timedelta(days=45-i)).isoformat()))
-    db.add(Activity(event="Synthetic evidence reset" if reset else "Synthetic dataset loaded"))
+    db.add(Setting(id=DEMO_SETTING,values={"loaded":True}))
+    db.add(Activity(event="Synthetic dataset loaded"))
 

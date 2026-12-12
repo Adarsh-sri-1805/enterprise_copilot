@@ -1,9 +1,11 @@
+import Markdown from 'react-markdown'
 import { useEffect,useState } from 'react'
+import { formatAssistant } from '../lib/assistantText'
 import { ArrowRight, FlaskConical, Plus, Send, Upload } from 'lucide-react'
 import { api } from '../api'
 import { useAction,useQuery } from '../hooks'
 import { Badge,Button,Card,Field,Heading,Modal,State,num } from '../components/ui'
-import { Citations,Findings,Recommendation,Timeline } from '../components/investigation'
+import { Citations,Recommendation } from '../components/investigation'
 import { EvidenceList,type Notify } from './Incidents'
 import type { Asset,Conversation,ConversationDetail,Incident } from '../types'
 import type { Demo,Snapshot } from '../investigation'
@@ -14,8 +16,9 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
   const id=route.get('id')??list.data?.[0]?.id
   const detail=useQuery<ConversationDetail>(id?'/conversations/'+id:null)
   const [create,setCreate]=useState(false),[message,setMessage]=useState('')
-  const [demo,setDemo]=useState(false),[upload,setUpload]=useState(false),[confirm,setConfirm]=useState(false)
-  const [mode,setMode]=useState('question'),[device,setDevice]=useState('')
+  const [demo,setDemo]=useState(false),[upload,setUpload]=useState(route.has("logs")),[confirm,setConfirm]=useState(false)
+  const [attachmentKind,setAttachmentKind]=useState("logs")
+  const [device,setDevice]=useState('')
   const [stream,setStream]=useState<{id:string; data:Snapshot}>()
   const action=useAction(notify)
   const active=detail.data
@@ -39,8 +42,9 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
   },[id])
 
   async function command(name:string,extra:Record<string,unknown>={}){
-    const result=await action.run(()=>api('/conversations/'+id+'/commands','POST',{action:name,...extra}))
-    if(result)detail.reload()
+    const result=await action.run(()=>api<{conversation_id?:number}>('/conversations/'+id+'/commands','POST',{action:name,...extra}))
+    if(result?.conversation_id&&String(result.conversation_id)!==String(id))go("copilot?id="+result.conversation_id)
+    else if(result)detail.reload()
     return result
   }
   async function launch(payload:Record<string,unknown>){
@@ -48,9 +52,9 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
     if(result){setCreate(false);setDemo(false);setMessage('');list.reload();go('copilot?id='+result.id)}
   }
   const canRun=!!active&&!run?.busy&&!action.busy
-  return <><Heading title="AI Copilot" description="Report an incident, review the evidence and confirm recovery.">
+  return <><Heading title="AI Assistant" description="Ask an IT question or describe a problem.">
     <Button onClick={()=>setDemo(true)}><FlaskConical size={16}/> Run demo</Button>
-    <Button variant="primary" onClick={()=>setCreate(true)}><Plus size={16}/> New investigation</Button>
+    <Button variant="primary" onClick={()=>setCreate(true)}><Plus size={16}/> New conversation</Button>
   </Heading>
     <div className="copilot-grid">
       <Card title="Conversations" className="conversation-list">
@@ -61,20 +65,29 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
       <Card title={active?.title??'Investigation'} className="conversation">
         {!active?<State loading={detail.loading} error={detail.error} text="Start a new investigation or launch a VPN demo."/>:<>
           {run?.error&&<State error={run.error}/>}
-          {run?.busy&&<p className="muted" role="status">{live?.stages.at(-1)?.label??'Queued'}{run.cancel_requested?' · cancellation requested':''}</p>}
           <div className="messages">{active.messages.length?active.messages.map(note=><article key={note.id} className="message">
             <div className="section-head"><strong>{note.role==='operator'?'Operator':'Copilot'}</strong><small className="muted">{new Date(note.created).toLocaleString()}</small></div>
-            <p>{note.body.split('\n\nEvidence:')[0]}</p>
+                        {note.role==='assistant'?<div className="assistant-markdown"><Markdown skipHtml>{formatAssistant(note.body)}</Markdown><Button variant="ghost" onClick={()=>void navigator.clipboard.writeText(note.body).then(()=>notify('Response copied')).catch(()=>notify('Clipboard is unavailable',true))}>Copy response</Button></div>:<p>{note.body}</p>}
             <Citations evidence={evidence} ids={note.role==='assistant'?note.body.match(/EV-[a-f0-9]{20}\b/g):[]}/>
           </article>):<State text="Record the issue or ask a question about this incident."/>}</div>
-          <form className="composer" onSubmit={async e=>{e.preventDefault();if(await command(waiting?'answer':mode,{body:message,asset_id:device||undefined})){setMessage('');setDevice('')}}}>
+          <form className="composer" onSubmit={async e=>{e.preventDefault();if(await command(waiting?'answer':'question',{body:message,asset_id:device||undefined})){setMessage('');setDevice('')}}}>
             <Field label={waiting?'Reply to Copilot':'Message'}><textarea placeholder={waiting?'Provide the requested details':'Ask about findings or describe new evidence'} value={message} onChange={e=>setMessage(e.target.value)} rows={3} maxLength={4000} required/></Field>
             {waiting&&!active.context.synthetic&&<Field label="Associate device"><select value={device} onChange={e=>setDevice(e.target.value)}><option value="">Keep current device</option>{assets.data?.map(x=><option value={x.id} key={x.id}>{x.id} · {x.owner}</option>)}</select></Field>}
             <div className="actions wrap">
-              {!waiting&&<select aria-label="Message purpose" value={mode} onChange={e=>setMode(e.target.value)}><option value="question">Ask a follow-up question</option><option value="investigate">Reconsider with new evidence</option></select>}
               <Button variant="primary" disabled={!canRun||!message.trim()}><Send size={15}/> {waiting?'Continue investigation':'Send message'}</Button>
             </div>
           </form>
+          {run?.busy&&<div className="card assistant-lifecycle">
+            <p role="status"><strong>{run.cancel_requested?'Stopping?':live?.stages.at(-1)?.label??'Request received'}</strong></p>
+            <ol aria-label="Assistant progress" className="plain-list">
+              {(live?.stages.length?live.stages:[{id:0,label:'Request received'}]).map((stage,index,steps)=>{
+                const current=index===steps.length-1
+                return <li key={stage.id} aria-current={current?'step':undefined}>
+                  <span aria-hidden="true">{current?'?':'?'}</span> {stage.label}
+                </li>
+              })}
+            </ol>
+          </div>}
         </>}
       </Card>
       {active&&<div className="side-stack">
@@ -84,17 +97,17 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
         </Card>
         <Card title="Investigation actions"><div className="side-stack">
           <Button onClick={()=>setUpload(true)}><Upload size={15}/> Attach log file</Button>
-          {run?.busy?<Button onClick={()=>void command('cancel')} disabled={run.cancel_requested||action.busy}>Cancel run</Button>:<>
+          {run?.busy?<Button onClick={()=>void command('cancel')} disabled={run.cancel_requested||action.busy}>Stop</Button>:<>
             {(!run||(run.state==='ready'&&!run.error))&&<Button disabled={!canRun} onClick={()=>void command('investigate')}>Run investigation</Button>}
             {(run?.error||['cancelled','interrupted'].includes(run?.state??''))&&<Button disabled={!canRun} onClick={()=>void command('retry')}>Retry</Button>}
             {waiting&&<Button disabled={!canRun} onClick={()=>void command('investigate')}>Reconsider attached logs</Button>}
-            {run?.ticket_id?<a className="text-link" href={'#tickets?id='+run.ticket_id}>{num(run.ticket_id,'TKT')} · Local support</a>:run?.state!=='resolved'&&<Button disabled={!canRun} onClick={()=>void command('escalate')}>Escalate incident</Button>}
+            {run?.ticket_id?<a className="text-link" href={'#tickets?id='+run.ticket_id}>{num(run.ticket_id,'TKT')} · Local support</a>:run?.state!=='resolved'&&<Button disabled={!canRun} onClick={()=>void command('escalate')}>Create support ticket</Button>}
           </>}
         </div></Card>
-        <Card title="Investigation timeline"><div className="stage-scroll"><Timeline items={live?.stages??[]}/></div></Card>
       </div>}
     </div>
     {active&&<>
+      {!run?.proposal&&run?.verification&&<Card title="Recovery"><p>{run.verification.result==='user-confirmed'?'Operator-confirmed':run.verification.result}</p><p>{run.verification.detail}</p></Card>}
       {run?.proposal&&<Card title="Resolution and recovery">
         <Recommendation proposal={run.proposal} evidence={evidence} run={run}/>
         <footer className="actions wrap resolution-controls">
@@ -107,18 +120,17 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
             <Button variant="primary" disabled={!canRun} onClick={()=>void command('verify')}>Verify recovery</Button>
             <Button disabled={!canRun} onClick={()=>setConfirm(true)}>Confirm recovery as operator</Button>
           </>}
-          {['rejected','recovery_failed','awaiting_approval'].includes(run.state)&&<Button disabled={!canRun} onClick={()=>void command('alternative')}>Request alternative resolution</Button>}
+          {['rejected','recovery_failed','awaiting_approval'].includes(run.state)&&<Button disabled={!canRun} onClick={()=>void command('alternative')}>Still having problems</Button>}
         </footer>
       </Card>}
-      <Findings hypotheses={active.hypotheses} diagnostics={active.diagnostics} evidence={evidence}/>
-      <Card title="Investigation evidence"><EvidenceList items={evidence}/></Card>
+      {evidence.length>0&&<details className="card"><summary>Sources and incident records</summary><EvidenceList items={evidence}/></details>}
     </>}
-    {create&&<Modal title="New investigation" description="Describe an issue or choose an existing incident." close={()=>setCreate(false)}>
+    {(create||route.has("new")||(!active&&route.has("logs")))&&<Modal title="New conversation" description="Ask a question, report a problem, or select an existing incident." close={()=>{setCreate(false);if(route.has("new")||route.has("logs")){setUpload(false);go("copilot")}}}>
       <form className="form-grid" onSubmit={async e=>{e.preventDefault();const data=new FormData(e.currentTarget);const body=String(data.get('body')).trim();const incidentId=Number(data.get('incident'));if(!body&&!incidentId){notify('Enter an incident report or choose an existing incident.',true);return}await launch({body:body||undefined,incident_id:incidentId||undefined,asset_id:data.get('asset')||undefined})}}>
-        <Field label="Incident report"><textarea name="body" rows={4} maxLength={4000} placeholder="My VPN keeps disconnecting every five minutes."/></Field>
-        <Field label="Existing incident"><select name="incident"><option value="">Create from report</option>{incidents.data?.map(x=><option value={x.id} key={x.id}>{num(x.id)} · {x.title}</option>)}</select></Field>
+        <p className="muted">Try “How do I configure my VPN?” or “What is the status of my ticket?”</p><Field label="Message"><textarea name="body" rows={4} maxLength={4000} placeholder="My VPN keeps disconnecting every five minutes."/></Field>
+        <Field label="Existing incident"><select name="incident" key={incidents.data?'ready':'loading'} defaultValue={route.get("incident")??""}><option value="">Create from report</option>{incidents.data?.map(x=><option value={x.id} key={x.id}>{num(x.id)} · {x.title}</option>)}</select></Field>
         <Field label="Affected device"><select name="asset"><option value="">Unknown or already assigned</option>{assets.data?.map(x=><option value={x.id} key={x.id}>{x.id} · {x.owner}</option>)}</select></Field>
-        <footer className="actions end"><Button variant="primary" disabled={action.busy}>Start investigation</Button></footer>
+        <footer className="actions end"><Button variant="primary" disabled={action.busy}>Send</Button></footer>
       </form>
     </Modal>}
     {(demo||route.has('demo'))&&<Modal title="Run a synthetic VPN demo" description="Each demo starts a new incident and uses its original pre-action telemetry." close={()=>{setDemo(false);if(route.has('demo'))go(id?'copilot?id='+id:'copilot')}}>
@@ -127,10 +139,11 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
         <footer className="actions end"><Button variant="primary" disabled={action.busy||demos.loading}>Start demo</Button></footer>
       </form>
     </Modal>}
-    {upload&&active&&<Modal title="Attach incident logs" description="CSV, JSON, TXT or LOG. For verification, capture events after recording the remediation." close={()=>setUpload(false)}>
-      <form className="form-grid" onSubmit={async e=>{e.preventDefault();const data=new FormData(e.currentTarget);data.set('incident_id',String(active.incident_id));if(await action.run(()=>api('/logs','POST',data),'Log file attached')){setUpload(false);detail.reload()}}}>
-        <Field label="Log file"><input type="file" name="file" accept=".csv,.json,.txt,.log" required/></Field>
-        <footer className="actions end"><Button variant="primary" disabled={action.busy}>Attach logs</Button></footer>
+    {upload&&active&&<Modal title="Attach a file" description="Attach incident telemetry or add a reference document to the knowledge base." close={()=>setUpload(false)}>
+      <form className="form-grid" onSubmit={async e=>{e.preventDefault();const data=new FormData(e.currentTarget);if(attachmentKind==='logs')data.set('incident_id',String(active.incident_id));if(await action.run(()=>api('/'+attachmentKind,'POST',data),'File attached')){setUpload(false);if(route.has("logs"))go("copilot?id="+id);detail.reload();if(waiting)await command("investigate")}}}>
+        <Field label="Attachment type"><select value={attachmentKind} onChange={e=>setAttachmentKind(e.target.value)}><option value="logs">Incident log</option><option value="documents">Knowledge document</option></select></Field>
+        <Field label="File"><input key={attachmentKind} type="file" name="file" accept={attachmentKind==='logs'?'.csv,.json,.txt,.log':'.pdf,.docx,.txt,.md'} required/></Field>
+        <footer className="actions end"><Button variant="primary" disabled={action.busy}>Attach</Button></footer>
       </form>
     </Modal>}
     {confirm&&<Modal title="Confirm recovery" description="Record how you observed recovery. The incident will be marked as operator-confirmed." close={()=>setConfirm(false)}>

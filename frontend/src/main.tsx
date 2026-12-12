@@ -14,7 +14,6 @@ import type { SettingsData } from './types'
 import './style.css'
 
 const Dashboard = lazy(() => import('./pages/Dashboard').then(module => ({default: module.Dashboard})))
-const Logs = lazy(() => import('./pages/Logs').then(module => ({default: module.Logs})))
 
 function App() {
   const [route,setRoute]=useState(location.hash.slice(1)||'dashboard')
@@ -42,8 +41,7 @@ function App() {
     {page==='dashboard'&&<Dashboard go={go}/>}
     {page==='incidents'&&<Incidents route={params} go={go} notify={notify}/>}
     {page==='copilot'&&<Copilot route={params} go={go} notify={notify}/>}
-    {page==='knowledge'&&<Knowledge notify={notify}/>}
-    {page==='logs'&&<Logs route={params} go={go} notify={notify}/>}
+    {page==='knowledge'&&<Knowledge notify={notify} route={params} go={go}/>}
     {page==='tickets'&&<Tickets notify={notify} route={params} go={go}/>}
     {page==='settings'&&<Settings key={theme} data={settings} updated={setUpdated} notify={notify} error={query.error}/>}
     </Suspense>

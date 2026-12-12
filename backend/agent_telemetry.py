@@ -25,19 +25,20 @@ def recovery_events(db, incident, applied_at, simulated):
 def run_check(db, incident, check, evidence):
     asset = db.get(Asset, incident.asset_id) if incident.asset_id else None
     logs = [row for row in evidence if row.kind == "log"]
+    simulated = bool(incident.synthetic)
     codes = {
         "client": {"CLIENT_UNSUPPORTED"}, "network": {"LINK_LOSS", "HEARTBEAT_MISSED"},
         "dns": {"DNS_TIMEOUT", "DNS_FAILURE"}, "authentication": {"AUTH_FAILED", "MFA_EXPIRED", "CREDENTIAL_EXPIRED"},
         "configuration": {"PROFILE_MISMATCH"}, "session": {"SESSION_TIMEOUT", "IDLE_LIMIT"},
-        "gateway": {"GATEWAY_UNREACHABLE"}, "connection": {"TUNNEL_DOWN", "PEER_CLOSED", "LINK_LOSS"},
+        "gateway": {"GATEWAY_UNREACHABLE"}, "firewall": {"FIREWALL_BLOCKED","FIREWALL_DENIED","ACL_DENIED"}, "connection": {"TUNNEL_DOWN", "PEER_CLOSED", "LINK_LOSS"},
     }[check]
     failures = [row for row in logs if row.content.get("event") in codes or row.content.get("code") in codes]
     matching_asset = next((row for row in evidence if row.kind == "asset"), None)
     if failures:
-        return {"check": check, "result": "fail", "simulated": True,
+        return {"check": check, "result": "fail", "simulated": simulated,
                 "detail": f"Observed {', '.join(sorted({row.content.get('code') or row.content.get('event') for row in failures}))}.",
                 "evidence_ids": [row.id for row in failures][:12]}
-    if asset and matching_asset and check in ("client", "configuration"):
+    if simulated and asset and matching_asset and check in ("client", "configuration"):
         value = asset.client if check == "client" else asset.profile
         baseline = "5.4.2" if check == "client" else "corporate-v3"
         if check == "client":
@@ -48,17 +49,17 @@ def run_check(db, incident, check, evidence):
         else:
             passed = value == baseline
         result = "inconclusive" if passed is None else "pass" if passed else "fail"
-        return {"check": check, "result": result, "simulated": True,
+        return {"check": check, "result": result, "simulated": simulated,
                 "detail": f"Inventory records {value}; enterprise baseline is {baseline}.",
                 "evidence_ids": [matching_asset.id]}
     healthy = ("ACCESS_OK",) if check == "dns" else ("TUNNEL_UP", "RECOVERY_OK")
     relevant = [row for row in logs if row.content.get("event") in healthy]
     if relevant and check in ("dns", "connection", "gateway", "authentication"):
-        return {"check": check, "result": "pass", "simulated": True,
+        return {"check": check, "result": "pass", "simulated": simulated,
                 "detail": f"{len(relevant)} matching successful events in the sampled period.",
                 "evidence_ids": [row.id for row in relevant][:12]}
-    return {"check": check, "result": "inconclusive", "simulated": True,
-            "detail": "The sampled telemetry does not establish a result for this check.", "evidence_ids": []}
+    return {"check": check, "result": "inconclusive", "simulated": simulated,
+            "detail": "The stored records do not establish a result for this check. No live infrastructure was queried.", "evidence_ids": []}
 
 
 # Bind replay to observed fault signatures and predefined simulated remediation effects.

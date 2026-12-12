@@ -38,7 +38,7 @@ class InvestigationOutput(BaseModel):
 
 class DiagnosticPlan(BaseModel):
     checks: list[Literal["client", "network", "dns", "authentication", "configuration",
-                         "session", "gateway", "connection"]] = Field(max_length=4)
+                         "session", "gateway", "connection", "firewall"]] = Field(max_length=4)
 
 
 class ResolutionOutput(BaseModel):
