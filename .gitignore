@@ -8,3 +8,6 @@ runtime/
 *.sqlite3-wal
 frontend/node_modules/
 frontend/dist/
+.env.local
+.env.*.local
+.vercel/

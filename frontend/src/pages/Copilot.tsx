@@ -2,7 +2,7 @@ import Markdown from 'react-markdown'
 import { useEffect,useState } from 'react'
 import { formatAssistant } from '../lib/assistantText'
 import { ArrowRight, FlaskConical, Plus, Send, Upload } from 'lucide-react'
-import { api } from '../api'
+import { api,apiUrl } from '../api'
 import { useAction,useQuery } from '../hooks'
 import { Badge,Button,Card,Field,Heading,Modal,State,num } from '../components/ui'
 import { Citations,Recommendation } from '../components/investigation'
@@ -30,7 +30,7 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
   useEffect(()=>{
     if(!id)return
     const sessionId=String(id)
-    const source=new EventSource('/api/conversations/'+sessionId+'/events')
+    const source=new EventSource(apiUrl('/conversations/'+sessionId+'/events',{withToken:true}))
     let last=''
     source.onmessage=(event:MessageEvent<string>)=>{
       if(last===event.data)return

@@ -1,6 +1,24 @@
+<<<<<<< HEAD
 ﻿# Enterprise IT Incident Intelligence & Resolution Copilot
 
 A local IT support application for investigating VPN disconnects. It gives a support operator one place to collect the user's report, check logs and policies, recommend a fix, confirm recovery, and keep a record of what happened.
+=======
+---
+title: Enterprise IT Copilot
+emoji: 🛠️
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
+# Enterprise IT Incident Intelligence & Resolution Copilot
+
+A React and FastAPI workbench for VPN incident investigation. It includes incident and ticket management, persistent conversations, document and historical incident retrieval, log analysis, approval and recovery tracking, evidence traceability, and downloadable PDF reports.
+
+It runs locally with zero setup (SQLite + embedded Qdrant) and deploys to free cloud tiers: Vercel (frontend), Render (API), TiDB Cloud (database), Qdrant Cloud (vectors), Upstash (optional cache) and Gemini (LLM + embeddings). See [RENDER_VERCEL_DEPLOYMENT.md](RENDER_VERCEL_DEPLOYMENT.md).
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 
 ## How the project works
 
@@ -34,8 +52,13 @@ Install Python 3.12 through [uv](https://docs.astral.sh/uv/) and use Node.js 22.
 ```powershell
 uv python install 3.12
 uv venv --python 3.12 .venv
+<<<<<<< HEAD
 uv pip install --python .venv/Scripts/python.exe --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match -r requirements.txt
 if (-not (Test-Path backend/.env)) { Copy-Item backend/.env.example backend/.env }
+=======
+uv pip install --python .venv/Scripts/python.exe -r requirements.txt -r requirements-dev.txt
+Copy-Item .env.example .env      # then put your GEMINI_API_KEY in .env
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 .\.venv\Scripts\python.exe -m uvicorn backend.api:app --host 127.0.0.1 --port 8000
 ```
 
@@ -50,6 +73,7 @@ Open the [workbench](http://127.0.0.1:5173) or the [interactive API documentatio
 
 ### Configure an AI provider
 
+<<<<<<< HEAD
 Edit your local `backend/.env`. Both committed examples contain blank credentials. Choose a chat model ID available to your provider account.
 
 | Provider | `COPILOT_PROVIDER` | Required variables |
@@ -57,6 +81,29 @@ Edit your local `backend/.env`. Both committed examples contain blank credential
 | OpenRouter | `openrouter` | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` |
 | Gemini | `gemini` | `GEMINI_API_KEY`, `GEMINI_MODEL` |
 | Groq | `groq` | `GROQ_API_KEY`, `GROQ_MODEL` |
+=======
+Set `COPILOT_PROVIDER` to `gemini` or `groq` in `.env` (project root), then set the matching `GEMINI_API_KEY` / `GEMINI_MODEL` or `GROQ_API_KEY` / `GROQ_MODEL`. Use a chat model ID available to your account. If Settings already has a provider saved, update it there and use **Test connection**. Keys entered in Settings stay on the backend until restart. The backend reads `.env` at the project root first and uses `backend/.env` for values still unset. Restart the backend after editing either file. AI execution requires a working model and key. Offline incident, retrieval, log and ticket features remain available.
+
+### Storage, vectors and embeddings
+
+| Concern | Local default (nothing to configure) | Cloud (set in `.env` / Render) |
+| --- | --- | --- |
+| Database | SQLite at `runtime/workbench.sqlite3` | `DATABASE_URL=mysql+pymysql://…` (TiDB Cloud Starter or MySQL 8) |
+| Vectors | Embedded Qdrant at `runtime/qdrant-local` | `QDRANT_URL` + `QDRANT_API_KEY` (Qdrant Cloud) |
+| Embeddings | Gemini `gemini-embedding-001`, 768 dimensions, reusing `GEMINI_API_KEY` | same, or `EMBEDDING_PROVIDER=openai` with any OpenAI-compatible API |
+| Cache | in-process | `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` |
+
+Semantic search needs an embedding key. Without one, the app still runs: search endpoints return a clear 503 and investigations continue with device and log evidence. For fully offline embeddings install `requirements-local.txt` (torch + sentence-transformers, about 700 MB) and set `EMBEDDING_PROVIDER=local`. Changing the embedding model or dimensions requires `python -m backend.manage reindex --recreate`; the app refuses to mix vectors from different models.
+
+`.env.example` documents every variable. Management commands:
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.manage check --probe        # database, vector store, embeddings, cache
+.\.venv\Scripts\python.exe -m backend.manage init-db              # create missing tables (never drops anything)
+.\.venv\Scripts\python.exe -m backend.manage migrate-sqlite --source runtime/workbench.sqlite3 --dry-run
+.\.venv\Scripts\python.exe -m backend.manage reindex              # incremental; --recreate after a model change
+```
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 
 Restart FastAPI after editing the environment. If Settings already has a saved selection, update it there and click **Test connection**. Existing process environment values take precedence over both dotenv files, and an optional root `.env` takes precedence over `backend/.env`. Keys entered through Settings are kept in backend memory until restart.
 
@@ -70,7 +117,15 @@ The default offline mode supports manual record management, document search, and
 4. Choose **Verify recovery**. For telemetry verification, attach logs collected after the action. If the operator observed recovery without telemetry, record that observation explicitly. If the issue persists, add the latest evidence and request another recommendation or escalate.
 5. Track the linked record in **Tickets** and check its status on the **Dashboard**. Download the saved PDF from **Incident Details**.
 
+<<<<<<< HEAD
 ### Practice operational commands
+=======
+- `backend/agent_flow.py` defines the intake, retrieval, investigation, diagnostic and resolution agents, structured tasks, bounded Crews, and conditional Flow routes. The action Flow exposes approval-gated recovery and local ticket creation.
+- `backend/agent_runtime.py` stores stage progress, evidence references, approvals, outcomes and escalation in the database. Each run holds a lease with a heartbeat; after a restart or crash, runs whose owner disappeared are marked interrupted (never "succeeded") and can be retried from the persisted conversation. Duplicate launches return 409. The SSE route streams this journal.
+- `backend/evidence.py` keeps raw evidence separate from AI output: uploaded originals with SHA-256 hashes, provenance for every evidence item an investigation used, and citations linking hypotheses, diagnostics and recommendations back to evidence (flagged AI-generated or tool-observed). `GET /api/investigations/{id}/evidence` returns the trail with integrity checks.
+- Backend services cover Qdrant retrieval, historical similarity, asset inventory and log correlation. Agent tools are scoped to the associated incident. Synthetic evaluation labels are outside agent context.
+- `frontend/src` contains the seven workbench pages. The Knowledge Base imports PDF, DOCX, Markdown and UTF-8 text.
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 
 Use IDs from the current workspace. Commands such as `Assign TKT-0002 to Network Infrastructure` and `Set priority of TKT-0002 to P2` run through validated database operations. This sample illustrates closing two linked records.
 
@@ -80,9 +135,25 @@ Close TKT-0002 and INC-0002. Root cause: outdated VPN client; Corrective action:
 
 If the cause, action, or recovery confirmation is missing, the Assistant asks for it in the same conversation. Check the saved ticket and incident status to verify closure. An operator recovery observation without a closure command is recorded separately.
 
+<<<<<<< HEAD
 ### Try your own data
 
 A fresh database starts empty. Demo fixtures remain in the repository for study and load into SQLite only when requested. **Settings → Clear demo data** removes demo records. The supplied evaluation answers remain separate from evidence passed to the agents.
+=======
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests -q                       # mock services only: no keys, no network
+$env:TEST_DATABASE_URL="mysql+pymysql://user:pass@host:4000/empty_test_db"; .\.venv\Scripts\python.exe -m pytest tests -q   # whole suite on MySQL/TiDB
+$env:RUN_CLOUD_TESTS="1"; .\.venv\Scripts\python.exe -m pytest tests\test_cloud_integration.py -v -rs   # real Gemini/TiDB/Qdrant/Upstash
+```
+
+The default suite uses a fake embedding provider, in-memory Qdrant and a fake LLM (real CrewAI agents, Flow and routing). `tests/test_cloud_integration.py` is never mocked; each test skips with a reason when its credential is missing. Point `TEST_DATABASE_URL` only at an empty database created for testing.
+
+## Limitations
+
+The workbench is designed for a single backend process (one uvicorn worker). Cancellation takes effect between bounded provider calls. Diagnostic tools read saved assets and telemetry. Recovery checks and local ticketing do not access enterprise systems. Gemini or Groq receives the incident context, supplied notes and selected evidence when AI execution is enabled. Image-only PDFs require OCR before import.
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 
 CSV and JSON-array logs use `timestamp`, `asset_id`, `level`, `event`, and `message`, with optional `code` and `connection`. TXT and LOG accept pipe-delimited records in the order below. Use ISO 8601 timestamps with a timezone offset and a connection state of `connected`, `disconnected`, or `unknown`.
 

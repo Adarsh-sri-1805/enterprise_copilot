@@ -1,0 +1,90 @@
+# Render Blueprint for the FastAPI + CrewAI backend (native Python runtime, no Docker).
+# Render > New > Blueprint > pick this repository. Python version comes from .python-version (3.12.x).
+# Values marked "sync: false" are asked for once, when the Blueprint is first created; later edits are made
+# under the service's Environment tab. See RENDER_VERCEL_DEPLOYMENT.md.
+services:
+  - type: web
+    name: enterprise-copilot-api
+    runtime: python
+    plan: free
+    # Closest Render region to India. Put TiDB (AWS ap-southeast-1) and Qdrant in the same area. Cannot be changed later.
+    region: singapore
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    # One worker: the run supervisor, live-update counter and caches are per process, and 512 MB fits only one.
+    # The graceful-shutdown timeout lets open live-update streams close so in-flight runs are released before Render's
+    # 30-second stop deadline; anything still running is marked interrupted at the next start, never "succeeded".
+    startCommand: uvicorn backend.api:app --host 0.0.0.0 --port $PORT --workers 1 --no-access-log --timeout-graceful-shutdown 15
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      # ---- Secrets: entered in the Render dashboard
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DATABASE_URL          # mysql+pymysql://USER:PASSWORD@gateway01.ap-southeast-1.prod.aws.tidbcloud.com:4000/enterprise_copilot
+        sync: false
+      - key: QDRANT_URL            # https://<cluster-id>.<region>.<cloud>.cloud.qdrant.io
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+      - key: APP_PASSWORD          # what people type on the sign-in screen
+        sync: false
+      - key: CORS_ORIGINS          # https://<your-project>.vercel.app  (no trailing slash)
+        sync: false
+      # Optional, added later under Environment if you use them:
+      #   UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN (Redis cache), SENTRY_DSN (error tracking)
+      - key: APP_SECRET_KEY        # signs sign-in tokens; generated once by Render
+        generateValue: true
+
+      # ---- LLM and embeddings
+      - key: COPILOT_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: EMBEDDING_PROVIDER
+        value: gemini
+      - key: EMBEDDING_MODEL
+        value: gemini-embedding-001
+      - key: EMBEDDING_DIMENSIONS
+        value: "768"
+      - key: QDRANT_COLLECTION_NAME
+        value: enterprise_copilot_knowledge
+
+      # ---- Sized for 0.1 CPU / 512 MB
+      - key: MAX_CONCURRENT_INVESTIGATIONS
+        value: "1"
+      - key: PRELOAD_AGENT_RUNTIME
+        value: "true"
+      - key: INDEX_ON_STARTUP
+        value: "true"
+      - key: DATABASE_POOL_SIZE
+        value: "3"
+      - key: DATABASE_MAX_OVERFLOW
+        value: "2"
+      # Measured locally: pinning BLAS/OpenMP to one thread cut committed memory from ~790 MB to ~245 MB.
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: MKL_NUM_THREADS
+        value: "1"
+      # Standard glibc setting that limits per-thread malloc arenas (not measured in this project).
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+
+      # ---- Logging and housekeeping
+      - key: LOG_FORMAT
+        value: json
+      - key: LOG_LEVEL
+        value: INFO
+      - key: APP_ENV
+        value: production
+      - key: SENTRY_ENVIRONMENT
+        value: production
+      - key: CREWAI_DISABLE_TELEMETRY
+        value: "true"
+      - key: CREWAI_TRACING_ENABLED
+        value: "false"
+      - key: OTEL_SDK_DISABLED
+        value: "true"
+      - key: PYTHONUNBUFFERED
+        value: "1"

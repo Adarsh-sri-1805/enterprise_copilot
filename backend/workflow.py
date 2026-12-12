@@ -6,6 +6,7 @@ from sqlalchemy import not_, or_, select
 
 from backend.agent_telemetry import held_recovery_file
 from backend.db import Asset, Conversation, Evidence, Investigation, LogEvent, LogFile, Message, now
+from backend.evidence import record_provenance
 from backend.logs import summarize
 from backend.retrieval import relevant_passages, search
 
@@ -70,7 +71,10 @@ def collect(db, incident, *, register=True):
         db.merge(Evidence(id=evidence_id,incident_id=incident.id,kind=kind,source=source,
                           content=content,timestamp=timestamp,relevance=score))
     if register:
-        db.add(Investigation(incident_id=incident.id))
+        investigation=Investigation(incident_id=incident.id)
+        db.add(investigation)
+        db.flush()
+        record_provenance(db,investigation.id,incident.id,ids,"Workbench evidence collection")
     else:
         return warnings, ids
     return warnings

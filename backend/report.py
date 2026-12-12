@@ -3,13 +3,14 @@ import html
 import io
 import re
 
-import pymupdf
 from sqlalchemy import select
 
 from backend.db import Asset, Evidence, Ticket
 
 
 def build_pdf(db, incident, runs):
+    import pymupdf  # Imported on demand to keep the API's baseline memory low.
+
     asset = db.get(Asset, incident.asset_id) if incident.asset_id else None
     tickets = db.scalars(select(Ticket).where(Ticket.incident_id==incident.id).order_by(Ticket.id)).all()
     resolutions = sorted((row for run in runs for row in run["resolutions"]),key=lambda row:row["id"])

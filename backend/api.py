@@ -6,8 +6,10 @@ from contextlib import asynccontextmanager
 from datetime import timezone
 from pydantic import AwareDatetime
 from pathlib import Path
+from threading import Thread
 from typing import Annotated
 
+<<<<<<< HEAD
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Form, HTTPException, Query, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -29,20 +31,83 @@ from backend.ticket_jobs import TicketJob, detail as job_detail, enqueue, loop, 
 from backend.retrieval import add_document, extract, indexed, install_catalog_revision, rebuild, search, write_chunks
 from backend.schemas import AppSettings, ConversationInput, IncidentInput, MessageInput, TicketInput
 from backend.workflow import collect
+=======
+from backend.observability import RequestLogMiddleware, configure_logging, init_sentry
+
+configure_logging()
+init_sentry()
+
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Form, HTTPException, Query, UploadFile  # noqa: E402
+from fastapi.exceptions import RequestValidationError  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.responses import JSONResponse, Response  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+from sqlalchemy import func, not_, or_, select  # noqa: E402
+from sqlalchemy.exc import IntegrityError  # noqa: E402
+
+from backend import auth  # noqa: E402
+from backend.agent_api import agent_state, incident_runs, router as agent_router  # noqa: E402
+from backend.agent_db import AgentRun, Escalation  # noqa: E402
+from backend.agent_runtime import interrupt_pending, shutdown, supervisor  # noqa: E402
+from backend.agent_telemetry import held_recovery_file  # noqa: E402
+from backend.cache import get_cache  # noqa: E402
+from backend.config import ROOT, api_key, settings  # noqa: E402
+from backend.db import (Activity, Asset, Conversation, Diagnostic, Document, Evidence, Hypothesis, Incident,  # noqa: E402
+                        Investigation, LogEvent, LogFile, Message, Resolution, Session, Setting, Ticket,
+                        check_database, init_db)
+from backend.demo import seed  # noqa: E402
+from backend.embeddings import EmbeddingError, get_service  # noqa: E402
+from backend.evidence import (EvidenceArtifact, EvidenceProvenance, content_hash, investigation_evidence,  # noqa: E402
+                              store_artifact, verify_artifact)
+from backend.logs import parse, store, summarize  # noqa: E402
+from backend.provider import test_connection  # noqa: E402
+from backend.retrieval import (DimensionMismatch, IndexStale, add_document, extract, index_status, search,  # noqa: E402
+                               sync_index, write_chunks)
+from backend.schemas import AppSettings, ConversationInput, IncidentInput, MessageInput, TicketInput  # noqa: E402
+from backend.vector_store import VectorStoreError, get_store  # noqa: E402
+from backend.workflow import collect  # noqa: E402
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 
 logger=logging.getLogger(__name__)
+RETRIEVAL_ERRORS=(EmbeddingError,VectorStoreError,IndexStale)
 
 
+<<<<<<< HEAD
 def index_current(*, warm=False):
     try:
         with Session() as db:
             rebuild(db,warm=warm)
+=======
+def index_current():
+    """Incremental vector sync. Never re-embeds with a different model on its own (see IndexStale)."""
+    try:
+        sync_index()
+    except (IndexStale,DimensionMismatch) as exc:
+        logger.error("Knowledge index needs a full reindex: %s",exc,extra={"event":"vector.stale"})
+    except Exception as exc:
+        logger.warning("Knowledge indexing unavailable (%s). Retry reindexing from the Knowledge Base.",
+                       type(exc).__name__,extra={"event":"vector.sync_failed","error_type":type(exc).__name__})
+
+
+def preload_agent_runtime():
+    """Import CrewAI ahead of the first investigation (the import takes noticeable CPU time on small instances)."""
+    try:
+        import backend.agent_flow  # noqa: F401
+        from crewai import Agent, Crew, Task  # noqa: F401
+        from crewai.flow.flow import Flow  # noqa: F401
+        logger.info("Agent runtime preloaded",extra={"event":"agent.preloaded"})
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
     except Exception:
-        logger.warning("Initial or background indexing unavailable. Retry reindexing from Knowledge Base.")
+        logger.warning("Agent runtime preload failed",exc_info=True)
+
+
+def flag(name, default):
+    return os.getenv(name,default).strip().lower() in ("1","true","yes","on")
 
 
 @asynccontextmanager
 async def lifespan(app):
+<<<<<<< HEAD
     from threading import Event, Thread
 
     Base.metadata.create_all(engine)
@@ -63,17 +128,41 @@ async def lifespan(app):
     finally:
         stop.set()
         wake.set()
+=======
+    init_db()
+    with Session.begin() as db:
+        seed(db)
+    interrupt_pending()
+    supervisor.start()
+    service=get_service()
+    logger.info("Workbench started",extra={"event":"app.started","provider":service.config.provider,
+                                            "model":service.config.model,"collection":get_store().collection})
+    if flag("INDEX_ON_STARTUP","true"):
+        Thread(target=index_current,daemon=True,name="index-sync").start()
+    if flag("PRELOAD_AGENT_RUNTIME","false"):
+        Thread(target=preload_agent_runtime,daemon=True,name="agent-preload").start()
+    yield
+    shutdown()
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 
 
 app=FastAPI(title="Enterprise IT Incident Intelligence",lifespan=lifespan)
+# Middleware runs outermost-last: CORS -> request logging -> access gate -> routes.
+app.add_middleware(auth.AccessGate)
+app.add_middleware(RequestLogMiddleware)
+CORS_ORIGINS=[origin.strip().rstrip("/") for origin in os.getenv("CORS_ORIGINS","").split(",") if origin.strip()]
+CORS_REGEX=os.getenv("CORS_ORIGIN_REGEX","").strip() or None
+if CORS_ORIGINS or CORS_REGEX:
+    app.add_middleware(CORSMiddleware,allow_origins=CORS_ORIGINS,allow_origin_regex=CORS_REGEX,
+                       allow_methods=["GET","POST","PUT","DELETE","OPTIONS"],
+                       allow_headers=["Authorization","Content-Type"],
+                       expose_headers=["Content-Disposition","X-Request-ID"],max_age=600)
 router=APIRouter(prefix="/api")
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request, exc):
     detail=[{"loc":error["loc"],"msg":error["msg"],"type":error["type"]} for error in exc.errors()]
     return JSONResponse(status_code=422,content={"detail":detail})
-
-
 
 
 def session():
@@ -112,7 +201,45 @@ def upload_bytes(file, limit=5_000_000):
 
 @router.get("/health")
 def health():
+    """Liveness probe for Render. Does not touch external services."""
     return {"status":"ok"}
+
+
+@router.get("/health/ready")
+def readiness(probe:bool=False):
+    """Check every dependency. probe=true also calls the embedding provider once to confirm its dimensions."""
+    report={"status":"ok"}
+    try:
+        report["database"]={"ok":True,**check_database()}
+    except Exception as exc:
+        report["database"]={"ok":False,"error":type(exc).__name__}
+    try:
+        store=get_store()
+        store.validate_connection()
+        report["vector_store"]={"ok":True,"location":store.location,"collection":store.collection,
+                                "exists":store.exists()}
+        if report["vector_store"]["exists"]:
+            report["vector_store"].update(points=store.count(),dimensions=store.vector_size())
+    except Exception as exc:
+        report["vector_store"]={"ok":False,"error":str(exc)[:200]}
+    service=get_service()
+    report["embeddings"]={"ok":True,"provider":service.config.provider,"model":service.config.model,
+                          "configured_dimensions":service.config.dimensions,
+                          "api_key_set":bool(service.config.api_key) or service.config.provider=="local"}
+    if probe:
+        try:
+            report["embeddings"]["actual_dimensions"]=service.probe()
+        except Exception as exc:
+            report["embeddings"].update(ok=False,error=str(exc)[:200])
+    cache=get_cache()
+    report["cache"]={"configured":cache.configured,"ok":cache.ping() if cache.configured else None}
+    with Session() as db:
+        report["knowledge_index"]=index_status(db)
+        cfg=settings(db)
+    report["llm"]={"provider":cfg["provider"],"model":cfg["model"],"api_key_set":bool(api_key(cfg["provider"]))}
+    required=(report["database"]["ok"],report["vector_store"]["ok"],report["embeddings"]["ok"])
+    report["status"]="ok" if all(required) else "degraded"
+    return JSONResponse(report,status_code=200 if all(required) else 503)
 
 
 @router.get("/dashboard")
@@ -251,7 +378,10 @@ def collect_evidence(id:int,db:DB):
 
 @router.get("/documents")
 def documents(db:DB):
-    state="Indexed" if indexed(db) else "Pending"
+    try:
+        state=index_status(db)
+    except Exception:
+        state="Unavailable"
     return [{**row,"index_status":state} for row in records(db,select(Document).order_by(Document.id))]
 
 
@@ -264,14 +394,20 @@ def document(id:int,db:DB):
 @router.post("/documents",status_code=201)
 def upload_document(file:UploadFile,db:DB,background:BackgroundTasks,category:Annotated[str,Form(max_length=80)]="VPN"):
     name=Path(file.filename or "upload").name
+    data=upload_bytes(file)
     try:
+<<<<<<< HEAD
         row=add_document(db,name,category.strip() or "VPN",extract(name,upload_bytes(file,max(1,min(100,int(os.getenv("KNOWLEDGE_UPLOAD_MB","30"))))*1_000_000)))
+=======
+        row=add_document(db,name,category.strip() or "VPN",extract(name,data))
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
     except HTTPException:
         raise
     except ValueError as exc:
         raise HTTPException(400,str(exc)) from None
     except Exception:
         raise HTTPException(400,"Could not extract document text. Verify the file format.") from None
+    store_artifact(db,"document_upload",name,data,file.content_type,document_id=row.id)
     activity(db,"Knowledge document uploaded")
     db.commit()
     background.add_task(index_current)
@@ -288,30 +424,35 @@ def remove_document(id:int,db:DB,background:BackgroundTasks):
 
 
 @router.post("/knowledge/reindex")
-def reindex(db:DB):
+def reindex(db:DB,recreate:bool=False):
     for row in db.scalars(select(Document)):
         write_chunks(db,row)
     db.commit()
     try:
-        return {"entries":rebuild(db)}
-    except Exception:
-        raise HTTPException(503,"Embedding model unavailable. Check the model cache and retry.") from None
+        try:
+            return sync_index(recreate=recreate)
+        except (IndexStale,DimensionMismatch):
+            # An explicit reindex after an embedding model change re-embeds everything into a fresh collection.
+            logger.warning("Embedding model changed; running a full re-embedding",extra={"event":"vector.full_reindex"})
+            return sync_index(recreate=True)
+    except RETRIEVAL_ERRORS as exc:
+        raise HTTPException(503,f"Knowledge index unavailable: {exc}") from None
 
 
 @router.get("/knowledge/search")
 def semantic_search(db:DB,q:Annotated[str,Query(min_length=1,max_length=4000)],category:str="",top_k:Annotated[int|None,Query(ge=1,le=20)]=None):
     try:
         return search(db,q,category=category or None,top_k=top_k)
-    except Exception:
-        raise HTTPException(503,"Embedding model unavailable. Check the model cache and retry.") from None
+    except RETRIEVAL_ERRORS as exc:
+        raise HTTPException(503,f"Semantic search unavailable: {exc}") from None
 
 
 @router.get("/historical/search")
 def historical_search(db:DB,q:Annotated[str,Query(min_length=1,max_length=4000)],asset_id:str="",code:str=""):
     try:
         return search(db,q,kind="historical",asset_id=asset_id,codes=[code] if code else [])
-    except Exception:
-        raise HTTPException(503,"Historical semantic index unavailable.") from None
+    except RETRIEVAL_ERRORS as exc:
+        raise HTTPException(503,f"Historical semantic index unavailable: {exc}") from None
 
 
 def visible_log(db,id):
@@ -334,7 +475,9 @@ def upload_log(file:UploadFile,db:DB,incident_id:Annotated[int|None,Form()]=None
     if incident_id:
         get(db,Incident,incident_id)
     name=Path(file.filename or "upload").name
+    data=upload_bytes(file)
     try:
+<<<<<<< HEAD
         contents=upload_bytes(file)
         digest=sha256(contents).hexdigest()
         scope=incident_id or 0
@@ -343,11 +486,20 @@ def upload_log(file:UploadFile,db:DB,incident_id:Annotated[int|None,Form()]=None
             raise HTTPException(409,"This file has already been uploaded for this incident or the unassigned log list.")
         events=parse(name,contents)
     except (ValueError,csv.Error,TypeError) as exc:
+=======
+        events=parse(name,data)
+    except (ValueError,csv.Error,TypeError,UnicodeDecodeError) as exc:
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
         raise HTTPException(400,str(exc)) from None
     row=LogFile(name=name,incident_id=incident_id)
     db.add(row)
     store(db,row,events)
+<<<<<<< HEAD
     db.merge(LogUpload(digest=digest,scope=scope,file_id=row.id))
+=======
+    # Keep the original upload so parsed events stay traceable to the exact submitted bytes.
+    store_artifact(db,"log_upload",name,data,file.content_type,incident_id=incident_id,log_file_id=row.id)
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
     activity(db,"Logs uploaded",incident_id)
     db.commit()
     return {**row.data(),"events":len(events)}
@@ -458,8 +610,13 @@ def update_ticket(id:int,payload:TicketInput,db:DB):
 
 @router.get("/settings")
 def get_settings(db:DB):
+<<<<<<< HEAD
     return {**settings(db),"configured":{name:bool(api_key(name)) for name in ("gemini","groq","openrouter")},
             "embedding_model":EMBEDDING_MODEL,"connection_tests":db.get(Setting,2).values if db.get(Setting,2) else {}}
+=======
+    return {**settings(db),"configured":{name:bool(api_key(name)) for name in ("gemini","groq")},
+            "embedding_model":get_service().describe()}
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 
 
 @router.put("/settings")
@@ -518,6 +675,55 @@ def reset_demo(db:DB,background:BackgroundTasks,confirm:bool=False):
     return {"reset":True}
 
 
+@router.get("/investigations/{id}/evidence")
+def evidence_trail(id:int,db:DB):
+    """Evidence used by an investigation: provenance, SHA-256 integrity status and the findings citing it."""
+    investigation=get(db,Investigation,id)
+    return {"incident_id":investigation.incident_id,**investigation_evidence(db,id)}
+
+
+@router.get("/evidence/{evidence_id}/verify")
+def verify_evidence(evidence_id:str,db:DB):
+    row=get(db,Evidence,evidence_id)
+    current=content_hash(row.content)
+    recorded=[{"investigation_id":link.investigation_id,"recorded_sha256":link.content_sha256,
+               "intact":link.content_sha256==current}
+              for link in db.scalars(select(EvidenceProvenance).where(EvidenceProvenance.evidence_id==evidence_id))]
+    return {"evidence_id":evidence_id,"current_sha256":current,"provenance":recorded,
+            "intact":all(item["intact"] for item in recorded) if recorded else None}
+
+
+@router.get("/evidence/artifacts")
+def artifacts(db:DB,incident_id:int|None=None):
+    statement=select(EvidenceArtifact).order_by(EvidenceArtifact.id.desc())
+    if incident_id:
+        statement=statement.where(EvidenceArtifact.incident_id==incident_id)
+    return records(db,statement)
+
+
+@router.get("/evidence/artifacts/{id}/verify")
+def verify_upload(id:int,db:DB):
+    artifact=get(db,EvidenceArtifact,id)
+    return verify_artifact(artifact,artifact.content if artifact.stored else None)
+
+
+@router.get("/evidence/artifacts/{id}/download")
+def download_upload(id:int,db:DB):
+    artifact=get(db,EvidenceArtifact,id)
+    if not artifact.stored:
+        raise HTTPException(404,"Only the hash of this upload was kept.")
+    safe=Path(artifact.filename).name.replace('"',"")
+    return Response(artifact.content,media_type="application/octet-stream",
+                    headers={"Content-Disposition":f'attachment; filename="{safe}"',"X-Content-SHA256":artifact.sha256})
+
+
 app.include_router(router)
 app.include_router(agent_router)
+app.include_router(auth.router)
+
+# Single-container hosting (e.g. Hugging Face Spaces): serve the built frontend from the API's origin.
+# Mounted last so every /api route above takes precedence.
+FRONTEND_DIST=ROOT / "frontend" / "dist"
+if FRONTEND_DIST.is_dir():
+    app.mount("/",StaticFiles(directory=FRONTEND_DIST,html=True),name="frontend")
 

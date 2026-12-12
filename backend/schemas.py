@@ -3,6 +3,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints, AwareDatetime, field_validator, model_validator
 
 Text=Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=4000)]
+# Indexed identifiers are VARCHAR(255) in MySQL/TiDB.
+Identifier=Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=255)]
 Status=Literal["Open","Investigating","Awaiting Confirmation","Resolved","Escalated"]
 Severity=Literal["Low","Medium","High","Critical"]
 
@@ -61,7 +63,7 @@ class AppSettings(BaseModel):
 
 class LogInput(BaseModel):
     timestamp: AwareDatetime
-    asset_id: Text
+    asset_id: Identifier
     event: Text
     level: Text
     code: str=""

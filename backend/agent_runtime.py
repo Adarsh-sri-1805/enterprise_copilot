@@ -1,24 +1,52 @@
-"""SQLite-backed work queue, stage journal and guarded investigation transitions."""
+"""Database-backed work queue, stage journal and guarded investigation transitions.
+
+Investigation state, stages and results are persisted in the database (SQLite locally, TiDB in production). The
+work itself runs on an in-process thread pool, so it is not durable: a restart interrupts running work, which is
+then marked "interrupted" (never successful) and can be retried. Run exactly one application process.
+"""
 import logging
+<<<<<<< HEAD
 import traceback
+=======
+import os
+import socket
+import threading
+import time
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, update
 
-from backend.agent_db import AgentRun, Escalation, Stage
+from backend import live
+from backend.agent_db import AgentExecution, AgentRun, Escalation, RunLease, Stage
 from backend.agent_telemetry import recovery_events, replay_applicable
 from backend.config import api_key, settings
 from backend.provider import ProviderError, configured_targets
 from backend.db import (Activity, Asset, Conversation, Diagnostic, Evidence, Hypothesis, Incident,
-                        Investigation, LogFile, Message, Resolution, Session, Ticket, now)
+                        Investigation, LogFile, Message, Resolution, Session, Ticket, now, serialize)
 from backend.diagnostics import verify_recovery
+from backend.evidence import record_citations, record_provenance
+from backend.observability import log_context
 
 logger = logging.getLogger(__name__)
+<<<<<<< HEAD
 executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="investigation")
 AGENTS = {role: "Investigation and Resolution Agent" for role in
           ("intake","retrieval","investigation","diagnostic","resolution")}
 AGENTS["support"] = "IT Support Agent"
+=======
+BOOT_ID = f"{socket.gethostname()[:40]}-{os.getpid()}-{uuid4().hex[:8]}"
+MAX_WORKERS = max(1, int(os.getenv("MAX_CONCURRENT_INVESTIGATIONS", "2")))
+LEASE_TIMEOUT = timedelta(seconds=int(os.getenv("RUN_LEASE_TIMEOUT_SECONDS", "90")))
+HEARTBEAT_SECONDS = int(os.getenv("RUN_HEARTBEAT_SECONDS", "20"))
+executor = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="investigation")
+AGENTS = {"intake": "Incident Intake Agent", "retrieval": "Knowledge Retrieval Agent",
+          "investigation": "Investigation Agent", "diagnostic": "Diagnostic Agent", "resolution": "Resolution Agent"}
+live.install(Session, (AgentRun, Stage, Investigation, Message, Hypothesis, Diagnostic, Resolution))
+
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 
 class RunError(ValueError):
     pass
@@ -28,8 +56,8 @@ class Cancelled(Exception):
     pass
 
 
-def immediate(db):
-    db.execute(text("BEGIN IMMEDIATE"))
+# Compatibility name: the original SQLite implementation used BEGIN IMMEDIATE here.
+immediate = serialize
 
 
 def ensure_run(db, conversation):
@@ -79,17 +107,20 @@ def queue(db, row, mode):
     if mode != "question":
         run.state = "queued"
     db.add(Stage(investigation_id=row.id, agent="Workbench", label="Queued", detail=mode.capitalize()))
-    return cfg
+    # The lease token binds exactly one worker to this operation and prevents duplicate execution.
+    token = uuid4().hex
+    lease = db.get(RunLease, row.id)
+    if lease is None:
+        db.add(RunLease(investigation_id=row.id, token=token, owner=BOOT_ID, mode=mode, heartbeat=now()))
+    else:
+        lease.token, lease.owner, lease.mode, lease.heartbeat = token, BOOT_ID, mode, now()
+    db.add(AgentExecution(investigation_id=row.id, mode=mode, status="queued", provider=cfg["provider"],
+                          model=cfg["model"] if mode not in ("verify", "escalate") else "", owner=BOOT_ID, token=token))
+    return {**cfg, "token": token}
 
 
 def submit(id, mode, cfg):
-    executor.submit(worker, id, mode, cfg["provider"], cfg["model"])
-
-
-def interrupt_pending():
-    with Session.begin() as db:
-        for row in db.scalars(select(AgentRun).where(AgentRun.busy.is_(True))):
-            finish(db, row, "interrupted", "Server restarted. Retry the pending operation.")
+    executor.submit(worker, id, mode, cfg["provider"], cfg["model"], cfg.get("token"))
 
 
 def finish(db, row, state, error=None):
@@ -101,11 +132,26 @@ def finish(db, row, state, error=None):
     row.data_state = {**row.data_state, "error": error}
     if error:
         db.add(Stage(investigation_id=row.id, agent="Workbench", label=state.capitalize(), detail=error))
+    db.execute(delete(RunLease).where(RunLease.investigation_id == row.id))
 
 
-def worker(id, mode, provider, model):
-    run = Runtime(id, provider, model)
+def close_executions(db, investigation_id, status, error=None, token=None, error_type=None):
+    statement = select(AgentExecution).where(AgentExecution.investigation_id == investigation_id,
+                                             AgentExecution.status.in_(("queued", "running")))
+    if token:
+        statement = statement.where(AgentExecution.token == token)
+    stamp = now()
+    for execution in db.scalars(statement):
+        execution.status, execution.finished, execution.error = status, stamp, error
+        execution.error_type = error_type
+        if execution.started:
+            execution.duration_ms = int((datetime.fromisoformat(stamp) -
+                                         datetime.fromisoformat(execution.started)).total_seconds() * 1000)
+
+
+def _expired(heartbeat):
     try:
+<<<<<<< HEAD
         if mode in ("verify", "escalate"):
             from backend.agent_flow import execute_guarded_action
             execute_guarded_action(run, mode)
@@ -135,8 +181,157 @@ def worker(id, mode, provider, model):
             if row:
                 if mode == "question":
                     finish(db, row, row.data_state.get("previous_state", "ready"), detail)
+=======
+        return datetime.now(timezone.utc) - datetime.fromisoformat(heartbeat) > LEASE_TIMEOUT
+    except (TypeError, ValueError):
+        return True
+
+
+def interrupt_pending(detail="Server restarted. Retry the pending operation."):
+    """Mark abandoned work as interrupted.
+
+    Work is abandoned when it has no lease, or its lease belongs to another process whose heartbeat stopped.
+    Work owned by this process, or by another live process (for example during a zero-downtime deploy), is kept.
+    """
+    interrupted = []
+    with Session.begin() as db:
+        for row in db.scalars(select(AgentRun).where(AgentRun.busy.is_(True))):
+            lease = db.get(RunLease, row.id)
+            if lease is not None and (lease.owner == BOOT_ID or not _expired(lease.heartbeat)):
+                continue
+            close_executions(db, row.id, "interrupted", detail)
+            finish(db, row, "interrupted", detail)
+            interrupted.append(row.id)
+    for id in interrupted:
+        logger.warning("Interrupted abandoned investigation work", extra={"event": "agent.run.interrupted",
+                                                                          "investigation_id": id})
+    return interrupted
+
+
+def release_owned(detail="Server stopped before the operation finished. Retry the pending operation."):
+    """On shutdown, mark work owned by this process as interrupted so it is never reported as successful."""
+    released = []
+    with Session.begin() as db:
+        for lease in db.scalars(select(RunLease).where(RunLease.owner == BOOT_ID)):
+            row = db.get(AgentRun, lease.investigation_id)
+            if row is not None and row.busy:
+                close_executions(db, row.id, "interrupted", detail, token=lease.token)
+                finish(db, row, "interrupted", detail)
+                released.append(row.id)
+    return released
+
+
+class Supervisor:
+    """Renews this process's leases and interrupts work abandoned by a crashed process."""
+
+    def __init__(self):
+        self.stop_event = threading.Event()
+        self.thread = None
+
+    def start(self):
+        if self.thread is None or not self.thread.is_alive():
+            self.stop_event.clear()
+            self.thread = threading.Thread(target=self.loop, name="run-supervisor", daemon=True)
+            self.thread.start()
+
+    def loop(self):
+        while not self.stop_event.wait(HEARTBEAT_SECONDS):
+            try:
+                with Session.begin() as db:
+                    db.execute(update(RunLease).where(RunLease.owner == BOOT_ID).values(heartbeat=now()))
+                interrupt_pending("The worker stopped responding. Retry the pending operation.")
+            except Exception:
+                logger.warning("Run supervisor pass failed", exc_info=True, extra={"event": "agent.supervisor_error"})
+
+    def stop(self):
+        self.stop_event.set()
+
+
+supervisor = Supervisor()
+
+
+def shutdown():
+    supervisor.stop()
+    try:
+        released = release_owned()
+    except Exception:
+        released = []
+        logger.warning("Could not release running work during shutdown", exc_info=True)
+    executor.shutdown(wait=False, cancel_futures=True)
+    if released:
+        logger.warning("Shutdown interrupted running investigations", extra={"event": "agent.shutdown",
+                                                                            "entries": len(released)})
+
+
+def owns(db, id, token):
+    """True while this worker's token still owns the run (it was not cancelled, interrupted or superseded)."""
+    row = db.get(AgentRun, id)
+    if row is None or not row.busy:
+        return False
+    if token is None:
+        return True
+    lease = db.get(RunLease, id)
+    return lease is not None and lease.token == token
+
+
+def worker(id, mode, provider, model, token=None):
+    started = time.perf_counter()
+    with Session.begin() as db:
+        investigation = db.get(Investigation, id)
+        incident_id = investigation.incident_id if investigation else None
+        if not owns(db, id, token):
+            logger.info("Skipping superseded investigation work", extra={"event": "agent.run.skipped",
+                                                                         "investigation_id": id})
+            return
+        for execution in db.scalars(select(AgentExecution).where(AgentExecution.token == token,
+                                                                 AgentExecution.status == "queued")):
+            execution.status, execution.started = "running", now()
+    with log_context(investigation_id=id, incident_id=incident_id, mode=mode):
+        logger.info("Investigation work started", extra={"event": "agent.run.started", "provider": provider,
+                                                          "model": model})
+        run = Runtime(id, provider, model, token)
+        try:
+            if mode in ("verify", "escalate"):
+                from backend.agent_flow import execute_guarded_action
+                execute_guarded_action(run, mode)
+            else:
+                from backend.agent_flow import execute_flow
+                execute_flow(run, mode)
+            with Session.begin() as db:
+                row = db.get(AgentRun, id)
+                if row and owns(db, id, token):
+                    close_executions(db, id, "succeeded", token=token)
+                    finish(db, row, None)
+            logger.info("Investigation work finished", extra={
+                "event": "agent.run.finished", "status": "succeeded",
+                "duration_ms": round((time.perf_counter() - started) * 1000)})
+        except Exception as exc:
+            if isinstance(exc, Cancelled):
+                status, state, detail = "cancelled", "cancelled", "Run cancelled. Recorded evidence and results are still available."
+            elif isinstance(exc, RunError):
+                status, state, detail = "failed", "error", str(exc)
+            else:
+                status, state = "failed", "error"
+                message = str(exc)
+                provider_errors = ("Provider rate limit reached", "Provider timed out", "Provider returned HTTP",
+                                   "The provider returned", "Provider returned an unreadable")
+                detail = next((message.splitlines()[0][:240] for prefix in provider_errors if message.startswith(prefix)),
+                              "The agent could not complete the request. Check the provider connection and retry.")
+            with Session.begin() as db:
+                row = db.get(AgentRun, id)
+                if row and owns(db, id, token):
+                    close_executions(db, id, status, detail, token=token, error_type=type(exc).__name__)
+                    if mode == "question":
+                        finish(db, row, row.data_state.get("previous_state", "ready"), detail)
+                    else:
+                        finish(db, row, state, detail)
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
                 else:
-                    finish(db, row, state, detail)
+                    status = "superseded"
+            log = logger.info if status in ("cancelled", "superseded") else logger.warning
+            log("Investigation work stopped (%s)", type(exc).__name__, extra={
+                "event": "agent.run.stopped", "status": status, "error_type": type(exc).__name__,
+                "duration_ms": round((time.perf_counter() - started) * 1000)})
 
 
 def saved_outputs(db, run_id, model):
@@ -144,12 +339,12 @@ def saved_outputs(db, run_id, model):
 
 
 class Runtime:
-    def __init__(self, id, provider, model):
-        self.id, self.provider, self.model = id, provider, model
+    def __init__(self, id, provider, model, token=None):
+        self.id, self.provider, self.model, self.token = id, provider, model, token
 
     def row(self, db):
         row = db.get(AgentRun, self.id)
-        if row is None or row.cancel:
+        if row is None or row.cancel or not owns(db, self.id, self.token):
             raise Cancelled
         return row
 
@@ -175,6 +370,7 @@ class Runtime:
             if investigation.state == "queued":
                 investigation.state = "running"
             db.add(Stage(investigation_id=self.id, agent=AGENTS[role], label=label, detail=detail))
+        logger.info("%s · %s", AGENTS[role], label, extra={"event": "agent.stage", "agent": AGENTS[role]})
 
     def evidence(self, db, ids):
         return db.scalars(select(Evidence).where(Evidence.incident_id == self.incident(db).id,
@@ -184,6 +380,7 @@ class Runtime:
         with Session.begin() as db:
             row = self.row(db)
             row.data_state = {**row.data_state, "evidence_ids": ids}
+            record_provenance(db, self.id, self.incident(db).id, ids, AGENTS["retrieval"])
             return self.compact_evidence(db, ids)
 
     def compact_evidence(self, db, ids):
@@ -249,11 +446,15 @@ class Runtime:
         body = re.sub(r"\bEV-[A-Za-z0-9-]+\b", lambda match: match[0] if match[0] in valid else "[unverified citation]", body)
         if valid:
             body += "\n\nEvidence: " + ", ".join(valid)
-        db.add(Message(conversation_id=row.conversation_id, role="assistant", body=body[:6000]))
+        message = Message(conversation_id=row.conversation_id, role="assistant", body=body[:6000])
+        db.add(message)
+        return message, valid
 
     def reply(self, body, evidence_ids=()):
         with Session.begin() as db:
-            self.add_message(db, body, evidence_ids)
+            message, valid = self.add_message(db, body, evidence_ids)
+            db.flush()
+            record_citations(db, self.id, "follow_up", message.id, AGENTS["resolution"], True, body, cites=valid)
 
     def pause(self, state, question):
         with Session.begin() as db:
@@ -267,6 +468,8 @@ class Runtime:
             row = self.row(db)
             result["evidence_ids"] = self.valid_ids(db, result["evidence_ids"])
             row.data_state = {**row.data_state, key: result}
+            record_citations(db, self.id, f"{key}_summary", None, AGENTS["retrieval"], True,
+                             result.get("summary", ""), cites=result["evidence_ids"])
 
     def save_hypotheses(self, result, phase):
         from uuid import uuid4
@@ -279,17 +482,28 @@ class Runtime:
                     hypothesis[key] = self.valid_ids(db, hypothesis[key])
                 if not hypothesis["supporting_evidence"]:
                     hypothesis["confidence"] = "Low"
-                db.add(Hypothesis(investigation_id=self.id,
-                                  payload={**hypothesis, "rank": rank, "phase": phase, "batch": batch}))
+                saved = Hypothesis(investigation_id=self.id,
+                                   payload={**hypothesis, "rank": rank, "phase": phase, "batch": batch})
+                db.add(saved)
+                db.flush()
+                record_citations(db, self.id, "hypothesis", saved.id, AGENTS["investigation"], True,
+                                 f"{hypothesis['confidence']} · {hypothesis['cause']}",
+                                 supports=hypothesis["supporting_evidence"],
+                                 contradicts=hypothesis["contradictory_evidence"])
             row.data_state = {**row.data_state, "summary": result["summary"], "hypothesis_batch": batch,
                               "missing_evidence": result["missing_evidence"], "candidate_actions": result.get("candidate_actions", [])}
 
     def save_diagnostic(self, result):
         with Session.begin() as db:
             self.row(db)
-            db.add(Diagnostic(investigation_id=self.id, payload=result))
+            saved = Diagnostic(investigation_id=self.id, payload=result)
+            db.add(saved)
             db.add(Stage(investigation_id=self.id, agent=AGENTS["diagnostic"],
                          label=f"Simulated {result['check']} check · {result['result']}", detail=result["detail"]))
+            db.flush()
+            # Diagnostic checks are deterministic code over recorded evidence, not model output.
+            record_citations(db, self.id, "diagnostic", saved.id, AGENTS["diagnostic"], False,
+                             f"{result['check']}: {result['result']}", cites=result.get("evidence_ids", []))
 
     def save_recommendation(self, result):
         with Session.begin() as db:
@@ -298,7 +512,13 @@ class Runtime:
             proposed = Resolution(investigation_id=self.id, payload={"kind": "recommendation", **result})
             db.add(proposed)
             db.flush()
+<<<<<<< HEAD
             row.data_state = {**row.data_state, "proposal": {"id": proposed.id, **{k:v for k,v in result.items() if k not in ("solution_comparisons", "viable_causes")}},
+=======
+            record_citations(db, self.id, "recommendation", proposed.id, AGENTS["resolution"], True,
+                             result["recommendation"], supports=result["supporting_evidence"])
+            row.data_state = {**row.data_state, "proposal": {"id": proposed.id, **result},
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
                               "approval": None, "verification": None}
             disposition = result["disposition"]
             if disposition == "request_logs":
@@ -314,7 +534,7 @@ class Runtime:
 
     def verify(self):
         with Session.begin() as db:
-            immediate(db)
+            serialize(db)
             row = self.row(db)
             incident = self.incident(db)
             approval = row.data_state.get("approval")
@@ -342,6 +562,8 @@ class Runtime:
                     db.merge(Evidence(id=evidence_id, incident_id=incident.id, kind="recovery",
                                       source=f"LOG-{event.file_id}/{event.id}", content=event.data(),
                                       timestamp=event.timestamp, relevance=1))
+                db.flush()
+                record_provenance(db, self.id, incident.id, ids, AGENTS["resolution"])
             check = verify_recovery(events, incident.asset_id, applied, ids).model_dump()
             check["simulated"] = simulated
             check["detail"] = ("Recovery verified from a reconnect, internal access and five minutes of stable telemetry."
@@ -352,7 +574,11 @@ class Runtime:
                 check.update(result="fail", detail="The simulated action did not address all observed fault signals. "
                                                   "The recovery telemetry was not applied.")
             db.add(Diagnostic(investigation_id=self.id, payload={"kind": "verification", **check}))
-            db.add(Resolution(investigation_id=self.id, payload={"kind": "verification", **check}))
+            verification = Resolution(investigation_id=self.id, payload={"kind": "verification", **check})
+            db.add(verification)
+            db.flush()
+            record_citations(db, self.id, "verification", verification.id, AGENTS["resolution"], False,
+                             f"{check['result']}: {check['detail']}", cites=ids)
             row.data_state = {**row.data_state, "verification": check,
                               "evidence_ids": list(dict.fromkeys([*row.data_state.get("evidence_ids", []), *ids]))}
             verified = check["result"] == "pass"
@@ -368,7 +594,7 @@ class Runtime:
 
     def escalate(self, reason, next_steps=()):
         with Session.begin() as db:
-            immediate(db)
+            serialize(db)
             row = self.row(db)
             incident = self.incident(db)
             link = db.get(Escalation, incident.id)
@@ -408,4 +634,3 @@ class Runtime:
             db.get(Investigation, self.id).state = "escalated"
             db.add(Stage(investigation_id=self.id, agent=AGENTS["resolution"], label="Escalated to local support", detail=reason))
             return {"ticket_id": ticket.id}
-

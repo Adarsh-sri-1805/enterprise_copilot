@@ -1,0 +1,6 @@
+# Optional: run embeddings locally with sentence-transformers (EMBEDDING_PROVIDER=local).
+# Pulls in torch (~700 MB on disk, ~400 MB RAM). Not for Render Free.
+#   pip install -r requirements.txt -r requirements-local.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.10.0+cpu
+sentence-transformers==5.1.2

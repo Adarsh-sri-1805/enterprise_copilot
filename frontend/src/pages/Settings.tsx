@@ -34,12 +34,16 @@ function SettingsForm({data,updated,notify}:{data:SettingsData;updated:(data:Set
         {provider!=='offline'&&<><Field label="API key"><input type="password" autoComplete="new-password" placeholder={data.configured[provider]?'Configured on backend':'Enter or configure in .env'} value={key} onChange={e=>setKey(e.target.value)}/></Field><p className="muted">Keys entered here are held by the backend until it restarts. Use .env for persistent configuration.</p></>}
         <Button type="button" disabled={action.busy||provider==='offline'} onClick={async()=>{const result=await action.run(()=>api<typeof testResult>('/settings/test','POST',payload),'Provider model responded');if(result)setTestResult(result);else setTestResult({model,connected:false,tested_at:new Date().toISOString()})}}>Test connection</Button>{testResult?.model===model&&<p role="status">{testResult.connected?"Last test succeeded":"Last test failed"} · {new Date(testResult.tested_at).toLocaleString()}</p>}
       </div></Card>
+<<<<<<< HEAD
             <details className="card"><summary>Advanced provider and retrieval settings</summary>
       <div className="form-grid"><Field label="Fast chat model (optional)"><input value={chat} onChange={e=>setChat(e.target.value)}/></Field>
         <Field label="Authorized fallback provider"><select value={fallback} onChange={e=>setFallback(e.target.value)}><option value="">None</option>{['openrouter','groq','gemini'].filter(name=>name!==provider).map(name=><option key={name}>{name}</option>)}</select></Field>
         {fallback&&<Field label="Fallback model (uses its backend API key)"><input required value={fallbackModel} onChange={e=>setFallbackModel(e.target.value)}/></Field>}
       </div>
       <Card title="Retrieval"><div className="form-grid"><p className="muted">{data.embedding_model} · CPU</p><div className="form-pair">
+=======
+      <Card title="Retrieval"><div className="form-grid"><p className="muted">Embeddings: {data.embedding_model}</p><div className="form-pair">
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
         <Field label="Chunk size"><input type="number" min={200} max={1400} value={size} required onChange={e=>setSize(Number(e.target.value))}/></Field>
         <Field label="Chunk overlap"><input type="number" min={0} max={400} value={overlap} required onChange={e=>setOverlap(Number(e.target.value))}/></Field>
         <Field label="Top results"><input type="number" min={1} max={20} value={topK} required onChange={e=>setTopK(Number(e.target.value))}/></Field>

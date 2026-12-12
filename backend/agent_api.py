@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -7,13 +8,18 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
+from backend import live
 from backend.agent_db import AgentRun, Stage
-from backend.agent_runtime import (RunError, ensure_run, immediate, public_run, queue,
-                                   saved_outputs, submit)
+from backend.agent_runtime import (RunError, ensure_run, public_run, queue, saved_outputs, submit)
 from backend.db import (Activity, Asset, Conversation, Diagnostic, Hypothesis, Incident, Investigation,
+<<<<<<< HEAD
                         Message, Resolution, Session, now)
 from backend.demo import ALL_CASES, BASE, asset_id, seed
 from backend.sample_knowledge import seed_support_samples
+=======
+                        Message, Resolution, Session, now, serialize)
+from backend.demo import ALL_CASES, BASE, asset_id
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 from backend.report import build_pdf
 from backend.support import intent
 from backend.operations import execute as execute_operation, parse_operation, targets
@@ -132,7 +138,7 @@ def launch(request: Launch):
 
     try:
         with Session.begin() as db:
-            immediate(db)
+            serialize(db)
             if request.demo is not None:
                 index = request.demo - 1
                 if not 0 <= index < len(ALL_CASES):
@@ -200,7 +206,7 @@ def command(id: int, request: Command):
     mode = None
     try:
         with Session.begin() as db:
-            immediate(db)
+            serialize(db)
             conversation = db.get(Conversation, id)
             if not conversation:
                 problem("Conversation not found.", 404)
@@ -300,6 +306,7 @@ def command(id: int, request: Command):
         problem(str(exc), 400)
 
 
+<<<<<<< HEAD
 def assistant_lifecycle(db, run_id):
     """Expose user-facing stages from the current operation only."""
     latest_queue = select(func.max(Stage.id)).where(
@@ -319,14 +326,64 @@ def assistant_lifecycle(db, run_id):
         Stage.investigation_id == run_id, Stage.id >= latest_queue, Stage.label.in_(labels)
     ).order_by(Stage.id))
     return [{"id": row.id, "label": labels[row.label]} for row in rows]
+=======
+SSE_MAX_SECONDS = int(os.getenv("SSE_MAX_SECONDS", "900"))
+SSE_REFRESH_SECONDS = float(os.getenv("SSE_REFRESH_SECONDS", "15"))
+SSE_KEEPALIVE_SECONDS = float(os.getenv("SSE_KEEPALIVE_SECONDS", "12"))
+SSE_TICK_SECONDS = float(os.getenv("SSE_TICK_SECONDS", "1"))
+
+
+def conversation_exists(id):
+    with Session() as db:
+        return db.get(Conversation, id) is not None
+
+
+def snapshot(id):
+    with Session() as db:
+        status = agent_state(db, id)
+        stages = [] if not status else db.scalars(
+            select(Stage).where(Stage.investigation_id == status["id"]).order_by(Stage.id.desc()).limit(60)
+        ).all()
+        return {"run": status, "stages": [row.data() for row in reversed(stages)]}
+
+
+async def event_stream(id, request, max_seconds=None):
+    """Live investigation updates.
+
+    Every (re)connection starts with the full current snapshot, so a client that reconnects after a network drop
+    or after the stream's maximum lifetime catches up without gaps. The database is queried only when this
+    process records a change (live.version) or every SSE_REFRESH_SECONDS as a safety net.
+    """
+    from starlette.concurrency import run_in_threadpool
+
+    loop = asyncio.get_running_loop()
+    started = last_poll = last_sent = loop.time()
+    limit = SSE_MAX_SECONDS if max_seconds is None else max_seconds
+    previous, seen = None, None
+    yield "retry: 3000\n\n"
+    while not await request.is_disconnected():
+        current = loop.time()
+        if current - started >= limit:
+            break
+        version = live.version()
+        if previous is None or version != seen or current - last_poll >= SSE_REFRESH_SECONDS:
+            seen, last_poll = version, current
+            content = json.dumps(await run_in_threadpool(snapshot, id))
+            if content != previous:
+                yield f"data: {content}\n\n"
+                previous, last_sent = content, current
+        if current - last_sent >= SSE_KEEPALIVE_SECONDS:
+            yield ": keepalive\n\n"
+            last_sent = current
+        await asyncio.sleep(SSE_TICK_SECONDS)
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
 
 
 @router.get("/conversations/{id}/events")
 async def events(id: int, request: Request):
-    with Session() as db:
-        if not db.get(Conversation, id):
-            problem("Conversation not found.", 404)
+    from starlette.concurrency import run_in_threadpool
 
+<<<<<<< HEAD
     def snapshot():
         with Session() as db:
             status = agent_state(db, id)
@@ -346,6 +403,11 @@ async def events(id: int, request: Request):
             heartbeat += 1
 
     return StreamingResponse(stream(), media_type="text/event-stream",
+=======
+    if not await run_in_threadpool(conversation_exists, id):
+        problem("Conversation not found.", 404)
+    return StreamingResponse(event_stream(id, request), media_type="text/event-stream",
+>>>>>>> 8abbb4f (Migrate infrastructure and prepare cloud deployment)
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 

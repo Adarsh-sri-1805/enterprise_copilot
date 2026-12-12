@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { CheckCircle2,CircleAlert,X } from 'lucide-react'
 import { Layout,pages } from './layout'
 import { Button,State } from './components/ui'
+import { SignIn } from './components/signin'
 import { api } from './api'
 import { useQuery } from './hooks'
 import { Incidents } from './pages/Incidents'
@@ -45,6 +46,7 @@ function App() {
     {page==='tickets'&&<Tickets notify={notify} route={params} go={go}/>}
     {page==='settings'&&<Settings key={theme} data={settings} updated={setUpdated} notify={notify} error={query.error}/>}
     </Suspense>
+    <SignIn/>
     {toast&&<div className={'toast '+(toast.error?'error':'')} role={toast.error?'alert':'status'}>{toast.error?<CircleAlert size={18}/>:<CheckCircle2 size={18}/>}<span>{toast.message}</span><Button variant="ghost" onClick={()=>setToast(undefined)} aria-label="Dismiss notification"><X size={15}/></Button></div>}
   </Layout>
 }
