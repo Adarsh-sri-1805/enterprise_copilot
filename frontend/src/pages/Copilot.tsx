@@ -94,12 +94,12 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
             </div>
           </form>
           {run?.busy&&<div className="card assistant-lifecycle">
-            <p role="status"><strong>{run.cancel_requested?'Stopping?':live?.stages.at(-1)?.label??'Request received'}</strong></p>
+            <p role="status"><strong>{run.cancel_requested?'Stopping…':live?.stages.at(-1)?.label??'Request received'}</strong></p>
             <ol aria-label="Assistant progress" className="plain-list">
               {(live?.stages.length?live.stages:[{id:0,label:'Request received'}]).map((stage,index,steps)=>{
                 const current=index===steps.length-1
                 return <li key={stage.id} aria-current={current?'step':undefined}>
-                  <span aria-hidden="true">{current?'?':'?'}</span> {stage.label}
+                  <span aria-hidden="true">{current?'●':'✓'}</span> {stage.label}
                 </li>
               })}
             </ol>
