@@ -30,25 +30,35 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
   useEffect(()=>{
     if(!id)return
     const sessionId=String(id)
-    let source:EventSource|undefined,retry:number|undefined,stopped=false,last=''
-    // Each connection uses a fresh short-lived ticket. When the browser gives up on a stream (server time limit,
-    // expired ticket, network loss) reconnect with a new ticket instead of reusing the old URL.
+    let source:EventSource|undefined,retry:number|undefined,stopped=false,last='',delay=3000
+    const reconnect=()=>{
+      if(stopped)return
+      window.clearTimeout(retry)
+      retry=window.setTimeout(()=>void connect(),delay)
+      delay=Math.min(delay*2,30000)
+    }
+    // Each connection uses a fresh short-lived ticket (valid 60 s, checked only when the stream opens). The browser's
+    // own EventSource auto-reconnect would reuse the original URL, whose ticket has expired by then, and get a 401.
+    // So on any error the stream is closed and reopened here with a new ticket, backing off up to 30 seconds.
     const connect=async()=>{
       try {
         const url=await ticketUrl('/conversations/'+sessionId+'/events')
         if(stopped)return
-        source=new EventSource(url)
-        source.onmessage=(event:MessageEvent<string>)=>{
+        const current=new EventSource(url)
+        source=current
+        current.onopen=()=>{delay=3000}
+        current.onmessage=(event:MessageEvent<string>)=>{
           if(last===event.data)return
           last=event.data
           setStream({id:sessionId,data:JSON.parse(event.data) as Snapshot})
           detail.reload()
         }
-        source.onerror=()=>{
-          if(source?.readyState===EventSource.CLOSED&&!stopped)retry=window.setTimeout(()=>void connect(),3000)
+        current.onerror=()=>{
+          current.close()
+          if(source===current)reconnect()
         }
       } catch {
-        if(!stopped)retry=window.setTimeout(()=>void connect(),5000)
+        reconnect()
       }
     }
     void connect()
