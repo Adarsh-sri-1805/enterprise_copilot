@@ -109,3 +109,17 @@ def test_tickets_expire_and_are_limited_to_stream_and_download_paths(client,prot
 
 def test_ticket_endpoint_without_password(client):
     assert client.post("/api/auth/ticket",json={"path":"/api/conversations/1/events"}).json()["ticket"] is None
+
+
+def test_operator_commands_accept_configured_frontend_and_reject_other_sites(client,monkeypatch):
+    monkeypatch.setenv("CORS_ORIGINS","https://copilot.example.vercel.app")
+    monkeypatch.setenv("CORS_ORIGIN_REGEX",r"^https://copilot-[a-z0-9-]+\.vercel\.app$")
+    def launch(origin):
+        return client.post("/api/copilot/launch",json={"message":"VPN keeps dropping"},headers={"Origin":origin}).status_code
+    assert launch("https://evil.example")==403
+    # DNS rebinding: Origin and Host both name the attacker's domain; the Host header must not grant trust.
+    assert client.post("/api/copilot/launch",json={"message":"VPN keeps dropping"},
+                       headers={"Origin":"http://rebind.example","Host":"rebind.example"}).status_code==403
+    for origin in ("https://copilot.example.vercel.app","https://copilot-git-main-x.vercel.app",
+                   "http://localhost:5173"):
+        assert launch(origin)!=403, origin

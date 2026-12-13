@@ -72,12 +72,29 @@ def demos():
 
 
 
-def local_operator(request: Request):
+def trusted_origin(origin, request):
+    """Browser origins allowed to send operator commands: local development and the frontend origins configured
+    in CORS_ORIGINS / CORS_ORIGIN_REGEX. Trust never comes from the Host header, which DNS rebinding controls; for
+    single-container hosting, list the public URL in CORS_ORIGINS."""
+    import re
     from urllib.parse import urlsplit
 
+    origin = origin.rstrip("/")
+    if urlsplit(origin).hostname in ("127.0.0.1", "localhost", "::1"):
+        return True
+    configured = [item.strip().rstrip("/") for item in os.getenv("CORS_ORIGINS", "").split(",") if item.strip()]
+    if origin in configured:
+        return True
+    pattern = os.getenv("CORS_ORIGIN_REGEX", "").strip()
+    return bool(pattern and re.fullmatch(pattern, origin))
+
+
+def local_operator(request: Request):
+    # Blocks other websites from triggering investigations or approvals in a signed-in browser.
     origin = request.headers.get("origin")
-    if origin and urlsplit(origin).hostname not in ("127.0.0.1","localhost","::1"):
-        raise HTTPException(403,"Use the local workbench origin for operator commands.")
+    if origin and not trusted_origin(origin, request):
+        raise HTTPException(403, "This site is not allowed to send operator commands. "
+                                 "Add its URL to CORS_ORIGINS on the backend.")
 
 
 def continuation_conversation(db, operation, context_id):
