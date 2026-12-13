@@ -2,6 +2,23 @@
 
 Enterprise Copilot is an AI-assisted IT support workbench for managing incidents, tickets, technical investigations, evidence, and knowledge-base search. It combines a React + Vite frontend with a FastAPI backend and CrewAI-based agent workflows.
 
+## Live deployment
+
+| Part | Where it runs | URL |
+| --- | --- | --- |
+| Frontend | Vercel | https://enterprisecopilot.vercel.app |
+| Backend API | Render (Free, one Uvicorn worker) | https://enterprise-copilot-avjf.onrender.com |
+| Database | TiDB Cloud (MySQL-compatible) | — |
+| Vectors | Qdrant Cloud, collection `enterprise-copilot` | — |
+| LLM / embeddings | Gemini `gemini-3.5-flash-lite` / `gemini-embedding-001` (768 dims) | — |
+
+The site is password-protected. The first request after the backend has been idle can take up to a minute while Render wakes it up. The sidebar shows **Hosted workspace · `<build id>`**, so you can tell which frontend build is live.
+
+More documents:
+- [PROJECT_OVERVIEW_FULL.md](PROJECT_OVERVIEW_FULL.md): full architecture and stack
+- [VIVA_PREPARATION.md](VIVA_PREPARATION.md): Q&A for the viva
+- [RENDER_VERCEL_DEPLOYMENT.md](RENDER_VERCEL_DEPLOYMENT.md): step-by-step deployment
+
 ## How the project works
 
 An **incident** records the technical problem, the affected device, and the investigation evidence. A **ticket** tracks who should act, how urgently they should act, and whether the work is still open. The two records can be linked so the operator can move between technical findings and the support queue.
@@ -135,6 +152,25 @@ If the cause, action, or recovery confirmation is missing, the Assistant asks fo
 ## Try your own data
 
 A fresh database starts empty. Demo fixtures remain in the repository for study and load only when requested. **Settings → Clear demo data** removes demo records. The supplied evaluation answers remain separate from evidence passed to the agents.
+
+## Deploy
+
+- **Backend (Render):** `render.yaml` runs `uvicorn backend.api:app --workers 1`, with the health check at `/api/health`. Enter secrets in the Render dashboard. `CORS_ORIGINS` must list every frontend URL, for example `https://enterprisecopilot.vercel.app`.
+- **Frontend (Vercel):** set `VITE_API_URL` to the Render URL. Deploy from **inside `frontend/`**:
+
+  ```powershell
+  cd frontend
+  npx vercel --prod
+  ```
+
+  If you run it from the repository root, Vercel finds `backend/api.py`, tries to deploy a FastAPI app, and the build fails.
+
+## Authentication and live updates
+
+- Login uses `APP_PASSWORD` and returns an HMAC-signed bearer token that lasts 12 hours.
+- Some requests cannot send an `Authorization` header: live events (EventSource), PDF downloads and document links. For these, the frontend asks `POST /api/auth/ticket` for a ticket that lasts **60 seconds** and works only for **one path**. The long-lived token is never put in a URL, and `?access_token=` is rejected.
+- Live progress comes over Server-Sent Events. A stream lasts at most 15 minutes (`SSE_MAX_SECONDS`). When a stream drops, the client opens a new one with a **fresh ticket**. It waits 3 seconds before the first retry and doubles the wait after each failure, up to 30 seconds. While a run is busy, the frontend also polls every 4 seconds, so progress still shows if a proxy blocks the stream.
+- State-changing commands such as launch, approve and verify are accepted only from localhost or a configured frontend origin.
 
 ## Tests
 

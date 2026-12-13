@@ -16,7 +16,7 @@ A support operator describes a problem or runs a demo scenario. The Copilot then
 Every claim the AI makes must point to a real evidence ID. Citations that do not exist are replaced with `[unverified citation]`. Every piece of evidence stores a SHA-256 hash, so later tampering can be detected.
 
 **Live deployment**
-- Frontend: https://enterprise-copilot-alpha.vercel.app (Vercel)
+- Frontend: https://enterprisecopilot.vercel.app (Vercel, deployed with the Vercel CLI from `frontend/`)
 - Backend API: Render (Python web service, Singapore region)
 - Database: TiDB Cloud Starter (MySQL-compatible)
 - Vector database: Qdrant Cloud, collection `enterprise-copilot`

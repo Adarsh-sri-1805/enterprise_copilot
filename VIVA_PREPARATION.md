@@ -142,6 +142,8 @@ The operator clicks Reject and then asks for an alternative. The resolution agen
 **Q24. How does the UI show live progress?**
 With **Server-Sent Events (SSE)**. Each stage is written to the database, and an in-process counter is bumped. The SSE endpoint sends new state only when the counter changes. If a proxy blocks the stream, the frontend falls back to **polling every 4 seconds**.
 
+A stream lasts at most 15 minutes, or less if a proxy cuts it. When it closes, the frontend itself opens a new stream with a **fresh ticket**. It waits 3 seconds, doubles the wait on each failure, and stops doubling at 30 seconds. Every new stream starts with a full snapshot, so no update is lost.
+
 **Q25. Why SSE and not WebSockets?**
 Updates go only from the server to the client. SSE is simpler, works over plain HTTP, and reconnects automatically. Commands go through normal POST requests.
 
@@ -199,6 +201,11 @@ To detect tampering. The original uploaded log bytes are hashed when stored. `/a
 **Q34. What is the "ticket" in your auth?**
 The browser's EventSource and plain download links **cannot send headers**. Putting the 12-hour token in the URL would leak it into logs and browser history. So the frontend gets a **60-second, path-scoped ticket** from `POST /api/auth/ticket`, and only that ticket goes in the URL. It works only for that one path and expires quickly.
 
+The ticket is checked only when the stream **opens**, so a stream that has already been accepted keeps running after the ticket expires. That is also why every reconnect needs a new ticket.
+
+**Q34a. Why not just make the ticket last longer, so reconnects work?**
+That would weaken security, because a URL leaked from a log or a proxy would stay usable for longer. Instead, the client asks for a new ticket each time it connects. Security stays the same and the 401 errors stop.
+
 **Q35. What is the operator-origin check / DNS rebinding?**
 State-changing commands (launch, approve, verify) require the `Origin` header to be localhost or a configured frontend URL. We never trust the `Host` header, because in DNS rebinding an attacker's domain resolves to our server and sends a matching Host. We added a test for this case.
 
@@ -221,8 +228,14 @@ No. It is **simulated**, and only on synthetic demo incidents. The tools are rea
 
 **Q39. How is it deployed?**
 - **Backend:** `render.yaml` Blueprint. It runs `pip install -r requirements.txt` and starts `uvicorn backend.api:app --workers 1`, with health check `/api/health` and auto-deploy on Git push.
-- **Frontend:** Vercel builds `frontend/` with `VITE_API_URL` pointing to Render.
+- **Frontend:** Vercel builds the `frontend/` folder with `VITE_API_URL` pointing to Render.
+  - Live URL: https://enterprisecopilot.vercel.app
+  - Deployed with the Vercel CLI (`npx vercel --prod`), run from inside `frontend/`. Running it from the repo root fails: Vercel sees `backend/api.py` and tries to deploy a FastAPI app.
+- The Vercel URL must also be listed in `CORS_ORIGINS` on Render. Otherwise the browser blocks every call.
 - Secrets are entered in the dashboards.
+
+**Q39a. How do you know which version is live?**
+The sidebar shows the build id: "Hosted workspace · `<commit>`". Vite reads `VERCEL_GIT_COMMIT_SHA` at build time, and a CLI build shows `local` instead. We added this after the site kept serving an old frontend build without us noticing.
 
 **Q40. What problems did you face, and how did you fix them?**
 - **Memory:** PyTorch and FAISS did not fit in 512 MB. Fix: API embeddings and Qdrant.
@@ -232,6 +245,16 @@ No. It is **simulated**, and only on synthetic demo incidents. The tools are rea
 - **Screen stuck on "Request received":** the SSE stream was not reaching the browser through the proxy. Fix: 4-second polling fallback.
 - **Token in URLs:** a security risk. Fix: short-lived path-scoped tickets.
 - **LLM sometimes omitted JSON fields:** Fix: one repair retry with the validation errors, otherwise fail visibly.
+- **401 on the live-events stream** (`GET /conversations/{id}/events` returned 401 while `GET /conversations/{id}` returned 200). There were two causes:
+  1. **Stale frontend deployment.** Vercel was not linked to the GitHub repo, which is owned by a teammate, so pushes never redeployed it. The old build still sent `?access_token=`, which the new backend correctly refuses. We found this by downloading the live JavaScript bundle and searching it. Fix: deploy with the Vercel CLI and show the build id in the sidebar.
+  2. **Browser auto-reconnect reused an expired ticket.** When a stream ends, `EventSource` reconnects by itself to the **same URL**, but the 60-second ticket in it has expired. Fix: on any stream error we close it ourselves and reconnect with a new ticket.
+
+  We proved the second cause in a local Chrome test with a 70-second stream limit. The old code logged a 401 on every reconnect; the fixed code had zero 401s in 160 seconds.
+
+**Q40a. What did you learn from that bug?**
+- Check what is actually deployed, not just the code in Git.
+- Browser APIs have hidden behaviour, such as EventSource auto-reconnect.
+- Fix the root cause instead of weakening security. We did not lengthen the ticket or put the long-lived token back in the URL.
 
 ---
 
@@ -281,3 +304,7 @@ No. It is **simulated**, and only on synthetic demo incidents. The tools are rea
 | Human-in-the-loop | A human must approve before the AI's action is taken. |
 | Idempotent | Repeating the operation gives the same result (for example, a ticket is reused, not duplicated). |
 | Cold start | The delay when a sleeping free-tier server wakes up. |
+| EventSource | The browser API for SSE. It reconnects automatically to the same URL. |
+| Exponential backoff | Wait longer after each failed retry (3 s, 6 s, 12 s … up to 30 s), so a down server is not flooded. |
+| Preflight (OPTIONS) | The request a browser sends before a cross-origin call, to ask whether CORS allows it. |
+| Stale deployment | The live site runs older code than the repository. |
