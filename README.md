@@ -1,251 +1,503 @@
+
+
+<div align="center">
+
 # Enterprise Copilot
 
-Enterprise Copilot is an AI-assisted IT support workbench for managing incidents, tickets, technical investigations, evidence, and knowledge-base search. It combines a React + Vite frontend with a FastAPI backend and CrewAI-based agent workflows.
+**An AI-assisted IT support workbench for incident investigation, ticket management, evidence tracking, and knowledge-base search.**
+
+
+
+
+Enterprise Copilot combines a React frontend, FastAPI backend, and CrewAI-powered workflows to help IT teams investigate technical issues, evaluate possible causes, recommend resolutions, and track outcomes.
+
+
+
+
+
+<p align="center">
+  <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" />
+  <img src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" />
+  <img src="https://img.shields.io/badge/FastAPI-Python-009688?logo=fastapi&logoColor=white" />
+  <img src="https://img.shields.io/badge/CrewAI-Agents-7B61FF" />
+  <img src="https://img.shields.io/badge/Gemini-LLM-4285F4?logo=googlegemini&logoColor=white" />
+  <img src="https://img.shields.io/badge/TiDB-Database-ED6C00" />
+  <img src="https://img.shields.io/badge/Qdrant-Vector_DB-DC244C" />
+  <img src="https://img.shields.io/badge/Vercel-Frontend-000000?logo=vercel&logoColor=white" />
+  <img src="https://img.shields.io/badge/Render-Backend-46E3B7?logo=render&logoColor=black" />
+</p>
 
 ## Live deployment
 
-| Part | Where it runs | URL |
-| --- | --- | --- |
-| Frontend | Vercel | https://enterprisecopilot.vercel.app |
-| Backend API | Render (Free, one Uvicorn worker) | https://enterprise-copilot-avjf.onrender.com |
-| Database | TiDB Cloud (MySQL-compatible) | — |
-| Vectors | Qdrant Cloud, collection `enterprise-copilot` | — |
-| LLM / embeddings | Gemini `gemini-3.5-flash-lite` / `gemini-embedding-001` (768 dims) | — |
+| Component | Platform | URL |
+|---|---|---|
+| Frontend | Vercel | [enterprisecopilot.vercel.app](https://enterprisecopilot.vercel.app) |
+| Backend API | Render | [enterprise-copilot-avjf.onrender.com](https://enterprise-copilot-avjf.onrender.com) |
+| Database | TiDB Cloud | MySQL-compatible |
+| Vector database | Qdrant Cloud | `enterprise-copilot` collection |
+| LLM | Gemini | `gemini-3.5-flash-lite` |
+| Embeddings | Gemini | `gemini-embedding-001` · 768 dimensions |
 
-The site is password-protected. The first request after the backend has been idle can take up to a minute while Render wakes it up. The sidebar shows **Hosted workspace · `<build id>`**, so you can tell which frontend build is live.
 
-More documents:
-- [PROJECT_OVERVIEW_FULL.md](PROJECT_OVERVIEW_FULL.md): full architecture and stack
-- [VIVA_PREPARATION.md](VIVA_PREPARATION.md): Q&A for the viva
-- [RENDER_VERCEL_DEPLOYMENT.md](RENDER_VERCEL_DEPLOYMENT.md): step-by-step deployment
+</div>
 
-## How the project works
 
-An **incident** records the technical problem, the affected device, and the investigation evidence. A **ticket** tracks who should act, how urgently they should act, and whether the work is still open. The two records can be linked so the operator can move between technical findings and the support queue.
+The application is password-protected. The first request after backend inactivity can take up to a minute while Render wakes the service. The sidebar displays the active frontend build ID.
 
-Suppose someone reports that their VPN drops a few minutes after connecting:
 
-1. **Capture the report.** The operator describes the issue in the AI Assistant or creates a ticket. The backend saves the record and any attached logs. A new ticket can be assessed in the background while the operator continues using the app.
-2. **Gather relevant evidence.** The investigation looks at the report, device information, and logs associated with the incident. It uses retrieval-augmented generation (RAG) to find useful passages from the Knowledge Base. In the cloud configuration, Gemini creates embeddings and Qdrant stores and searches vectors. The local configuration can use the embedded Qdrant store.
-3. **Compare possible causes.** The Investigation and Resolution Agent chooses checks for the available evidence. For example, it can compare the recorded VPN client version with a supported baseline and check the uploaded logs for link-loss events. The results can support an outdated client, an unstable network, both, or neither. When the evidence is thin, the Assistant can ask for more information.
-4. **Recommend and verify.** Based on those results, the Assistant might suggest testing the connection on a wired network. The operator carries out the action and can upload new logs for a recovery check or record what they observed. If the connection still drops, the operator can supply new evidence, ask for another option, or escalate the ticket.
-5. **Save the outcome.** The configured relational database stores the investigation, diagnostic results, and recovery outcome. Once the operator supplies the closure details, the application validates and updates the linked records. The Dashboard reflects their saved status, and the incident PDF summarizes the outcome.
 
-The **IT Support Agent** answers questions such as “How do I configure my VPN?” using relevant knowledge passages. The **Investigation and Resolution Agent** handles technical diagnosis and recommendations. The **Ticket Management Agent** helps assess new tickets and suggest priority or routing. Explicit commands such as assigning or closing a ticket go through backend validation and can run without a model call.
 
-## What you can do
 
-| Page | What to try |
-| --- | --- |
-| Dashboard | See current issues, ticket priorities, resolution trends, and activity calculated from saved records. Open the underlying records from the dashboard. |
-| AI Assistant | Ask a support question, report a problem, attach logs, or give a ticket command. Follow the investigation lifecycle at the bottom of the conversation. |
-| Incidents | Review affected assets, open investigation history, attach evidence, and download an incident PDF. |
-| Tickets | Create, assign, reprioritize, or reanalyze a ticket. Open its linked investigation and respond to outstanding questions. |
-| Knowledge Base | Upload and search PDF, DOCX, Markdown, and UTF-8 text documents. |
-| Settings | Select an AI provider and model, test connectivity, manage retrieval settings, or clear demo records. |
+## Features
 
-## Run locally on Windows
+- **AI-assisted investigations:** Analyse incidents, compare possible causes, and generate evidence-backed recommendations.
+- **Multi-agent workflows:** Separate support, investigation, resolution, and ticket-management responsibilities.
+- **RAG-powered knowledge search:** Retrieve relevant passages from uploaded technical documentation.
+- **Evidence management:** Store original files, track provenance, and link AI-generated findings to supporting evidence.
+- **Ticket management:** Create, assign, reprioritise, analyse, and close support tickets.
+- **Diagnostic checks:** Run bounded, read-only checks against stored assets and telemetry.
+- **Recovery verification:** Evaluate whether a proposed fix has restored stable access.
+- **Live investigation progress:** Follow workflow stages through Server-Sent Events with polling fallback.
+- **Incident reporting:** Generate PDF reports containing investigation outcomes.
+- **Operational dashboard:** View incidents, ticket priorities, resolution trends, and activity from saved records.
 
-Install Python 3.12 through [uv](https://docs.astral.sh/uv/) and use Node.js 22.12+ or 24. Run these commands from the repository root.
+## How it works
+
+Consider a user reporting that their VPN disconnects shortly after connecting.
+
+1. **Incident intake:** The operator reports the issue through the AI Assistant or creates a ticket. The backend saves the incident, conversation, and any attached logs.
+2. **Evidence collection:** The workflow gathers device information, uploaded logs, and relevant knowledge-base passages using retrieval-augmented generation (RAG).
+3. **Investigation:** The Investigation and Resolution Agent compares possible causes and selects appropriate diagnostic checks.
+4. **Recommendation:** The system evaluates the recorded results and proposes a resolution. If evidence is insufficient, it can request more information.
+5. **Human approval and recovery:** The operator carries out the fix outside the workbench, then supplies new evidence or an observation for recovery verification.
+6. **Outcome persistence:** The application validates closure details, updates linked records, reflects the outcome on the dashboard, and makes the incident report available as a PDF.
+
+The system distinguishes between AI-assisted reasoning and deterministic backend operations. Explicit commands such as assigning or closing a ticket are validated and executed by backend code rather than relying on an LLM to perform database writes.
+
+## Agent architecture
+
+The application uses CrewAI-based workflows with distinct responsibilities.
+
+| Agent | Responsibility |
+|---|---|
+| IT Support Agent | Answers technical support questions using retrieved knowledge passages. |
+| Investigation and Resolution Agent | Plans diagnostic checks, evaluates evidence, compares causes, and recommends actions. |
+| Ticket Management Agent | Assesses incoming tickets and suggests priority and routing. |
+
+The investigation workflow separates intake, retrieval, investigation, diagnostics, and resolution. Conditional Flow routes control how work proceeds, while bounded Crews handle structured agent tasks.
+
+The action Flow supports approval-gated recovery and local ticket creation. Operators remain responsible for carrying out real-world fixes.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    UI[React + Vite Frontend] --> API[FastAPI Backend]
+
+    API --> ROUTER[Intent Routing]
+
+    ROUTER -->|Support question| RAG[RAG Pipeline]
+    RAG --> QDRANT[(Qdrant)]
+    RAG --> SUPPORT[IT Support Agent]
+
+    ROUTER -->|Investigation| FLOW[CrewAI Flow]
+    FLOW --> INTAKE[Incident Intake]
+    INTAKE --> RETRIEVAL[Evidence Retrieval]
+    RETRIEVAL --> INVESTIGATION[Investigation Agent]
+    INVESTIGATION --> DIAGNOSTICS[Diagnostic Checks]
+    DIAGNOSTICS --> RESOLUTION[Resolution Agent]
+
+    API -->|New ticket| QUEUE[Ticket Job Queue]
+    QUEUE --> TRIAGE[Ticket Management Agent]
+    TRIAGE -->|Technical investigation| FLOW
+
+    API --> OPS[Validated Operations]
+
+    SUPPORT --> DB[(TiDB / SQLite)]
+    RESOLUTION --> DB
+    QUEUE --> DB
+    OPS --> DB
+```
+
+### Technology stack
+
+| Layer | Technologies |
+|---|---|
+| Frontend | React 19, TypeScript, Vite |
+| Backend | Python 3.12, FastAPI, Uvicorn |
+| Agent framework | CrewAI |
+| LLM provider | Google Gemini |
+| Embeddings | `gemini-embedding-001` |
+| Relational database | TiDB Cloud, SQLite |
+| Vector database | Qdrant |
+| Cache | Upstash Redis (optional) |
+| ORM | SQLAlchemy, PyMySQL |
+| Live updates | Server-Sent Events (SSE) |
+| Authentication | HMAC-SHA256 signed bearer tokens |
+| Monitoring | Sentry (optional) |
+| Testing | pytest |
+| Deployment | Vercel, Render |
+
+## Retrieval-augmented generation
+
+The Knowledge Base supports PDF, DOCX, Markdown, and UTF-8 text documents.
+
+The retrieval pipeline:
+
+1. Extracts text and divides documents into chunks.
+2. Generates embeddings using the configured embedding provider.
+3. Stores vectors and associated metadata in Qdrant.
+4. Retrieves semantically similar passages for a query.
+5. Applies ranking and deduplication before passing relevant context to the model.
+6. Associates retrieved passages with citation IDs.
+
+The default cloud configuration uses Gemini embeddings with 768 dimensions and Qdrant Cloud. Local development can use embedded Qdrant storage.
+
+The application checks embedding signatures to prevent vectors generated by incompatible models or dimensions from being mixed. Changing the embedding model or dimensions requires a full reindex.
+
+## Storage and data integrity
+
+| Concern | Local configuration | Cloud configuration |
+|---|---|---|
+| Relational database | SQLite | TiDB Cloud / MySQL 8 |
+| Vector database | Embedded Qdrant | Qdrant Cloud |
+| Embeddings | Configured provider | Gemini |
+| Cache | In-process cache | Optional Upstash Redis |
+
+TiDB stores relational records and acts as the source of truth. Qdrant stores vectors and associated payloads. Its index can be rebuilt from relational data using the reindex command.
+
+### Evidence integrity
+
+Evidence is kept separate from AI-generated output.
+
+- Original uploaded files are stored with SHA-256 hashes.
+- Evidence provenance records the source and investigation that used it.
+- Citations connect hypotheses, diagnostics, and recommendations to evidence IDs.
+- Integrity checks rehash stored files and compare them with their original hashes.
+
+`GET /api/investigations/{id}/evidence` returns the evidence trail with integrity checks.
+
+## Investigation and recovery
+
+Diagnostic tools operate on stored assets and uploaded telemetry. They do not contact real enterprise infrastructure.
+
+The VPN investigation workflow can evaluate:
+
+- VPN client version
+- Network stability
+- DNS resolution
+- Authentication status
+- VPN configuration
+- Session timeout
+- Gateway availability
+- Connection status
+- Recorded firewall events
+
+Checks can run in parallel, with a maximum of four threads.
+
+Recovery verification evaluates evidence collected after the proposed action. For telemetry-based verification, the expected sequence is:
+
+1. `TUNNEL_UP`
+2. `ACCESS_OK`
+3. At least five minutes of stable connection without errors or disconnections.
+
+If the evidence is insufficient, the result is inconclusive rather than automatically successful. Operators can supply additional evidence, request another recommendation, or escalate the issue.
+
+## Ticket management
+
+Tickets and incidents are separate records that can be linked.
+
+- Incidents track technical problems, affected assets, investigations, and evidence.
+- Tickets track ownership, priority, routing, and support-work status.
+- New tickets can be assessed asynchronously.
+- Ticket jobs are persisted in the database.
+- Explicit commands such as assigning, reprioritising, or closing tickets use validated backend operations.
+
+Example commands:
+
+```text
+Assign TKT-0002 to Network Infrastructure
+Set priority of TKT-0002 to P2
+```
+
+Closure requires the necessary facts, including root cause, corrective action, and recovery confirmation. If information is missing, the Assistant asks for it rather than inventing values.
+
+## Live updates and background execution
+
+Investigations and ticket assessments can take several seconds, so they run in background execution paths.
+
+- The API returns without waiting for the entire investigation.
+- Run stages and progress are persisted in the database.
+- Server-Sent Events stream updates to the frontend.
+- The frontend polls every four seconds as a fallback if a proxy blocks the stream.
+- Runs use leases and heartbeats to detect interrupted execution.
+- Duplicate investigation launches return a conflict response.
+
+The deployed backend uses one Uvicorn worker and is designed for a single backend process.
+
+## Authentication and security
+
+- Login uses a shared `APP_PASSWORD`.
+- Authentication returns an HMAC-SHA256 signed bearer token valid for 12 hours.
+- CORS is restricted to configured frontend origins.
+- State-changing operations such as launch, approve, and verify validate the request's `Origin`.
+- Long-lived tokens are never placed in URLs.
+- SSE and download links use short-lived, path-scoped tickets valid for 60 seconds.
+- Uploaded evidence is checked using SHA-256 hashes.
+- Secrets are configured through deployment environment variables, not committed to Git.
+
+The short-lived ticket mechanism exists because browser EventSource and ordinary download links cannot attach custom Authorization headers.
+
+**Important:** Remediation is simulated in the demo environment. Real-world fixes must be performed by an operator outside the workbench.
+
+## Getting started
+
+### Prerequisites
+
+- Python 3.12
+- Node.js 22.12+ or 24
+- [uv](https://docs.astral.sh/uv/)
+- A configured AI provider if AI-generated answers and investigations are required
+
+### 1. Clone the repository
+
+```bash
+git clone <repository-url>
+cd enterprise_copilot
+```
+
+### 2. Set up the backend
 
 ```powershell
 uv python install 3.12
 uv venv --python 3.12 .venv
 uv pip install --python .venv/Scripts/python.exe -r requirements.txt -r requirements-dev.txt
+```
 
+Create environment files:
+
+```powershell
 if (-not (Test-Path .env)) {
     Copy-Item .env.example .env
 }
+
 if (-not (Test-Path backend/.env)) {
     Copy-Item backend/.env.example backend/.env
 }
+```
 
+Start FastAPI:
+
+```powershell
 .\.venv\Scripts\python.exe -m uvicorn backend.api:app --host 127.0.0.1 --port 8000
 ```
 
-Start the frontend in a second terminal from the repository root.
+### 3. Set up the frontend
+
+Open a second terminal from the repository root:
 
 ```powershell
 npm.cmd --prefix frontend ci
 npm.cmd --prefix frontend run dev -- --port 5173
 ```
 
-Open the [workbench](http://127.0.0.1:5173) or the [interactive API documentation](http://127.0.0.1:8000/docs). Vite forwards frontend API requests to FastAPI. To type-check and build the frontend, run:
+Open:
+
+- Workbench: http://127.0.0.1:5173
+- API documentation: http://127.0.0.1:8000/docs
+
+Vite forwards frontend API requests to FastAPI.
+
+### 4. Build the frontend
 
 ```powershell
 npm.cmd --prefix frontend run build
 ```
 
-## Configure an AI provider
+## AI provider configuration
 
-Set `COPILOT_PROVIDER` to `offline`, `gemini`, `groq`, or `openrouter` in your environment file. Choose a chat model ID available to your provider account.
+Set `COPILOT_PROVIDER` to one of the supported providers.
 
-| Provider | `COPILOT_PROVIDER` | Required variables |
-| --- | --- | --- |
-| Offline | `offline` | No provider key |
+| Provider | Setting | Required variables |
+|---|---|---|
+| Offline | `offline` | None |
 | Gemini | `gemini` | `GEMINI_API_KEY`, `GEMINI_MODEL` |
 | Groq | `groq` | `GROQ_API_KEY`, `GROQ_MODEL` |
 | OpenRouter | `openrouter` | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` |
 
-The backend reads environment variables already present in the process first. It then loads the project-root `.env`, with `backend/.env` providing values that are still unset. Restart FastAPI after editing environment files. If Settings already has a provider saved, update it there and click **Test connection**. Keys entered through Settings are held in backend memory until restart; use environment variables for persistent configuration.
+The backend reads environment variables from the process first, then the project-root `.env`, and finally `backend/.env` for values that remain unset.
 
-AI-generated answers and investigations require a working provider and key. Offline incident, retrieval, log, and ticket operations remain available where their required local services are configured.
+Restart FastAPI after editing environment files. Provider keys entered through Settings are held in backend memory until restart; environment variables are used for persistent configuration.
 
-## Storage, vectors, and embeddings
+AI-generated answers and investigations require a working provider and API key. Offline incident, retrieval, log, and ticket operations remain available where their required local services are configured.
 
-The application supports local development defaults and cloud services. Configure cloud credentials in the deployment environment rather than committing secrets.
+### Local embeddings
 
-| Concern | Local default | Cloud configuration |
-| --- | --- | --- |
-| Relational database | SQLite at `runtime/workbench.sqlite3` | `DATABASE_URL` using the MySQL protocol for TiDB Cloud Starter or MySQL 8 |
-| Vector store | Embedded Qdrant at `runtime/qdrant-local` | `QDRANT_URL` and `QDRANT_API_KEY` for Qdrant Cloud |
-| Embeddings | Configured embedding provider | Gemini `gemini-embedding-001` with the configured embedding dimensions |
-| Cache | In-process cache | Optional Upstash Redis using `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` |
+For fully offline embeddings, install `requirements-local.txt` and set:
 
-For TiDB Cloud, use the connection details supplied by the TiDB console. The application expects a MySQL-compatible connection URL; do not substitute a PostgreSQL URL. Keep the provider's required TLS settings enabled.
+```env
+EMBEDDING_PROVIDER=local
+```
 
-Semantic search requires a working embedding provider and credentials. Without them, search may report that the embedding service is unavailable while non-semantic incident and ticket functionality remains available. For fully offline embeddings, install `requirements-local.txt` (torch + sentence-transformers, approximately 700 MB) and set `EMBEDDING_PROVIDER=local`.
+This installs PyTorch and sentence-transformers, approximately 700 MB.
 
-Changing the embedding model or vector dimensions requires a full reindex:
+### Reindexing
+
+Changing the embedding model or dimensions requires a full vector reindex:
 
 ```powershell
 .\.venv\Scripts\python.exe -m backend.manage reindex --recreate
 ```
 
-Do not change embedding dimensions on an existing collection without planning and performing the corresponding reindex. The application checks embedding signatures to avoid mixing vectors generated by different models.
+## Database management
 
-`.env.example` and `backend/.env.example` document configuration variables. Useful management commands:
+Useful management commands:
 
 ```powershell
+# Check configured services
 .\.venv\Scripts\python.exe -m backend.manage check --probe
+
+# Create missing database tables
 .\.venv\Scripts\python.exe -m backend.manage init-db
+
+# Preview SQLite migration
 .\.venv\Scripts\python.exe -m backend.manage migrate-sqlite --source runtime/workbench.sqlite3 --dry-run
+
+# Rebuild the vector index
 .\.venv\Scripts\python.exe -m backend.manage reindex
 ```
 
-`init-db` creates missing tables; it is not a substitute for reviewing a migration or validating a production database. The SQLite migration command is shown in dry-run mode. Review its output and back up data before any real migration. Do not point migration or test commands at a production database unless the operation has been explicitly reviewed.
+`init-db` creates missing tables; it does not replace a reviewed database migration. Always back up data before migration. Never run test or migration commands against production data without explicitly reviewing the operation.
 
-## Walk through a VPN incident
+## Deployment
 
-1. Start with a fresh database or select **Run demo** to load labeled synthetic data. **Expired credentials and unstable link** illustrates why an investigation can need to compare multiple plausible causes. See the [dataset guide](datasets/README.md).
-2. Open the issue in **AI Assistant**. Answer the requested questions or attach relevant logs in the same conversation so the next step uses the saved context.
-3. Review the recommended action and cited evidence. Approve the demo action or record completion of the manual fix. For a real incident, someone performs the fix outside the workbench.
-4. Choose **Verify recovery**. For telemetry verification, attach logs collected after the action. If the operator observed recovery without telemetry, record that observation explicitly. If the issue persists, add the latest evidence and request another recommendation or escalate.
-5. Track the linked record in **Tickets** and check its status on the **Dashboard**. Download the saved PDF from **Incident Details**.
+### Backend: Render
 
-## Implementation overview
+The Render Blueprint uses:
 
-- `backend/agent_flow.py` defines the intake, retrieval, investigation, diagnostic, and resolution agents, structured tasks, bounded Crews, and conditional Flow routes. The action Flow exposes approval-gated recovery and local ticket creation.
-- `backend/agent_runtime.py` stores stage progress, evidence references, approvals, outcomes, and escalation in the database. Each run holds a lease with a heartbeat; after a restart or crash, runs whose owner disappeared are marked interrupted rather than succeeded and can be retried from the persisted conversation. Duplicate launches return a conflict response. The SSE route streams this journal.
-- `backend/evidence.py` keeps raw evidence separate from AI output: uploaded originals with SHA-256 hashes, provenance for evidence used by an investigation, and citations linking hypotheses, diagnostics, and recommendations back to evidence. `GET /api/investigations/{id}/evidence` returns the trail with integrity checks.
-- Backend services cover vector retrieval, historical similarity, asset inventory, and log correlation. Agent tools are scoped to the associated incident. Synthetic evaluation labels are kept outside agent context.
-- `frontend/src` contains the workbench pages. The Knowledge Base imports PDF, DOCX, Markdown, and UTF-8 text.
-
-Use IDs from the current workspace. Commands such as `Assign TKT-0002 to Network Infrastructure` and `Set priority of TKT-0002 to P2` run through validated database operations. This sample illustrates closing two linked records.
-
-```text
-Close TKT-0002 and INC-0002. Root cause: outdated VPN client; Corrective action: upgraded the client; Recovery: confirmed stable access after reconnecting.
+```bash
+uvicorn backend.api:app --workers 1
 ```
 
-If the cause, action, or recovery confirmation is missing, the Assistant asks for it in the same conversation. Check the saved ticket and incident status to verify closure. An operator recovery observation without a closure command is recorded separately.
+- Health check: `/api/health`
+- Configure secrets in the Render dashboard.
+- Set `CORS_ORIGINS` to include the deployed frontend URL.
+- Automatic deployment is triggered by Git pushes.
 
-## Try your own data
+### Frontend: Vercel
 
-A fresh database starts empty. Demo fixtures remain in the repository for study and load only when requested. **Settings → Clear demo data** removes demo records. The supplied evaluation answers remain separate from evidence passed to the agents.
+Set `VITE_API_URL` to the deployed Render backend URL.
 
-## Deploy
+Deploy from inside the `frontend/` directory:
 
-- **Backend (Render):** `render.yaml` runs `uvicorn backend.api:app --workers 1`, with the health check at `/api/health`. Enter secrets in the Render dashboard. `CORS_ORIGINS` must list every frontend URL, for example `https://enterprisecopilot.vercel.app`.
-- **Frontend (Vercel):** set `VITE_API_URL` to the Render URL. Deploy from **inside `frontend/`**:
+```powershell
+cd frontend
+npx vercel --prod
+```
 
-  ```powershell
-  cd frontend
-  npx vercel --prod
-  ```
+Deploying from the repository root can cause Vercel to detect the backend instead of the frontend.
 
-  If you run it from the repository root, Vercel finds `backend/api.py`, tries to deploy a FastAPI app, and the build fails.
+## Testing
 
-## Authentication and live updates
-
-- Login uses `APP_PASSWORD` and returns an HMAC-signed bearer token that lasts 12 hours.
-- Some requests cannot send an `Authorization` header: live events (EventSource), PDF downloads and document links. For these, the frontend asks `POST /api/auth/ticket` for a ticket that lasts **60 seconds** and works only for **one path**. The long-lived token is never put in a URL, and `?access_token=` is rejected.
-- Live progress comes over Server-Sent Events. A stream lasts at most 15 minutes (`SSE_MAX_SECONDS`). When a stream drops, the client opens a new one with a **fresh ticket**. It waits 3 seconds before the first retry and doubles the wait after each failure, up to 30 seconds. While a run is busy, the frontend also polls every 4 seconds, so progress still shows if a proxy blocks the stream.
-- State-changing commands such as launch, approve and verify are accepted only from localhost or a configured frontend origin.
-
-## Tests
-
-Run the default automated suite using mock external services:
+Run the default automated test suite:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests -q
 ```
 
-For a MySQL/TiDB integration run, use a dedicated empty test database and the connection string format required by the application:
+The default suite uses a fake LLM, fake embedding provider, and in-memory vector storage to test application workflows without requiring real cloud services.
+
+### TiDB integration tests
+
+Use a dedicated empty test database:
 
 ```powershell
 $env:TEST_DATABASE_URL = "mysql+pymysql://<user>:<password>@<host>:4000/<empty_test_db>"
 .\.venv\Scripts\python.exe -m pytest tests -q
 ```
 
-For real cloud integration tests, configure the required credentials and explicitly enable the cloud test suite:
+### Cloud integration tests
+
+Configure the required cloud credentials and explicitly enable cloud tests:
 
 ```powershell
 $env:RUN_CLOUD_TESTS = "1"
 .\.venv\Scripts\python.exe -m pytest tests\test_cloud_integration.py -v -rs
 ```
 
-The default suite uses a fake embedding provider, in-memory vector storage, and a fake LLM while exercising the application workflows. `tests/test_cloud_integration.py` uses real configured services; tests may skip with a reason when credentials are missing. Point `TEST_DATABASE_URL` only at an empty database created specifically for testing, never at production data.
+Cloud tests may be skipped when required credentials are unavailable. Never point test commands at production data.
 
 ## Limitations
 
-The workbench is designed for a single backend process (one Uvicorn worker). Cancellation takes effect between bounded provider calls. Diagnostic tools read saved assets and telemetry. Recovery checks and local ticketing do not access enterprise systems. When AI execution is enabled, the configured LLM provider receives the incident context, supplied notes, and selected evidence. Image-only PDFs require OCR before import.
+- The backend is designed for a single process and one Uvicorn worker.
+- Cancellation takes effect between bounded provider calls.
+- Diagnostic tools read saved assets and telemetry; they do not access live enterprise infrastructure.
+- Recovery verification and ticketing operate within the workbench.
+- Real-world remediation is not executed automatically.
+- The free Render deployment can experience cold starts.
+- AI execution sends incident context, user notes, and selected evidence to the configured LLM provider.
+- Image-only PDFs require OCR before import.
+- Semantic search requires a working embedding provider and credentials.
 
-CSV and JSON-array logs use `timestamp`, `asset_id`, `level`, `event`, and `message`, with optional `code` and `connection`. TXT and LOG accept pipe-delimited records in the order below. Use ISO 8601 timestamps with a timezone offset and a connection state of `connected`, `disconnected`, or `unknown`.
+### Log format
+
+CSV and JSON-array logs use:
+
+`timestamp`, `asset_id`, `level`, `event`, and `message`
+
+Optional fields include `code` and `connection`.
+
+TXT and LOG files accept pipe-delimited records in this order:
 
 ```text
 2026-10-05T09:20:00Z | DEVICE-001 | WARN | CLIENT_UNSUPPORTED | CLIENT_UNSUPPORTED | unknown | Client is below the supported baseline
 ```
 
-Knowledge ingestion extracts text, stores document sections, and indexes embeddings in the background. Default document limits are 30 MB, 750 PDF pages, and two million extracted characters. Configure them with `KNOWLEDGE_UPLOAD_MB`, `KNOWLEDGE_MAX_PAGES`, and `KNOWLEDGE_MAX_CHARS`. Image-only PDFs require OCR before import.
+Use ISO 8601 timestamps with timezone offsets. Connection states must be `connected`, `disconnected`, or `unknown`.
 
-## Study the architecture
+### Knowledge ingestion limits
 
-Three request paths illustrate where model reasoning, retrieval, and deterministic code fit.
+Default limits:
 
-```mermaid
-flowchart LR
-    UI[React workbench] --> API[FastAPI]
-    API --> Route[Intent routing]
-    Route -->|Support question| RAG[Retrieve and rank knowledge]
-    RAG --> Support[IT Support Agent]
-    Route -->|Investigation| Flow[CrewAI Flow]
-    Flow --> Checks[Run evidence checks]
-    Checks --> Result[Compare causes and recommend an action]
-    Route -->|Explicit record update| Ops[Validate and persist operation]
-    API -->|New ticket| Queue[Persistent ticket queue]
-    Queue --> Triage[Ticket Management Agent]
-    Triage -->|Technical investigation needed| Flow
-    Ops --> DB[(Configured relational database)]
-    Queue --> DB
-    Result --> DB
-    RAG --> VDB[(Qdrant vector store)]
-```
+- Maximum file size: 30 MB
+- Maximum PDF pages: 750
+- Maximum extracted characters: 2 million
 
-| Concept | Read the code | What to follow |
-| --- | --- | --- |
-| Intent routing | `backend/agent_api.py`, `backend/support.py` | How a question, investigation, or explicit record update takes a different path. |
-| Retrieval-augmented generation | `backend/retrieval.py`, `backend/workflow.py` | How configured embeddings and vector search find candidate passages, then ranking and deduplication narrow what reaches the model. |
-| Agent roles and tool execution | `backend/crew_tasks.py`, `backend/agent_flow.py`, `backend/agent_telemetry.py` | How the Investigation and Resolution Agent plans checks and uses their recorded results to compare candidate causes. |
-| Durable job processing | `backend/ticket_jobs.py`, `backend/agent_runtime.py` | How ticket analysis is queued, resumed, and reflected in the investigation timeline. |
-| Operational writes | `backend/operations.py`, `backend/db.py` | How requests validate record IDs, transitions, and closure facts before committing changes. |
-| UI and reporting | `frontend/src`, `backend/dashboard.py`, `backend/report.py` | How dashboard aggregates, persisted lifecycle updates, and PDF reports reach the operator. |
+These can be configured using:
 
-Compare a support question with a closure command. The support answer depends on retrieved context and model output. Closure depends on confirmed operator facts and validated database writes. Compare both with a technical investigation, where executing a diagnostic, recommending a fix, and verifying recovery are separate events.
+- `KNOWLEDGE_UPLOAD_MB`
+- `KNOWLEDGE_MAX_PAGES`
+- `KNOWLEDGE_MAX_CHARS`
 
-The local relational database defaults to `runtime/workbench.sqlite3`; cloud deployments can use the configured MySQL-compatible database. Local Qdrant data defaults to `runtime/qdrant-local`; cloud deployments can use Qdrant Cloud. The [CrewAI implementation guide](CREWAI_IMPLEMENTATION.md) explains the three agent roles, conditional routing, provider fallback, and timing logs. The [final implementation report](FINAL_IMPLEMENTATION_REPORT.md) records the smoke checks and remaining verification gaps.
+## Future improvements
 
-## Local use and repository hygiene
+- Integrations with real VPN gateway APIs.
+- ServiceNow and Jira integration with change approval.
+- Additional investigation domains such as email, Wi-Fi, and SSO.
+- Role-based authentication instead of a shared password.
+- A durable distributed job queue using Redis and Celery.
+- An evaluation dashboard for recommendation accuracy.
+- Fine-tuned or self-hosted language models.
 
-The workbench runs as a single backend process. Diagnostics use stored assets and uploaded telemetry. Ticketing and recovery checks operate within the workbench. AI calls send incident context, user notes, and selected evidence to the configured provider, so use synthetic examples or approved data.
 
-Commit source code, pinned dependency files, documentation, and `.env.example` templates. Git ignores local `.env` files, databases, vector indexes, Python environments, and frontend build output. Before committing, use `git status --short` and `git diff --cached --stat` to review what is included.
+## Demo workflow
+
+To explore the application:
+
+1. Start with a fresh database or select **Run demo** to load labelled synthetic data.
+2. Open an issue in the AI Assistant.
+3. Answer follow-up questions or attach relevant logs.
+4. Review the recommended action and its supporting evidence.
+5. Approve the demo action or record completion of a manual fix.
+6. Select **Verify recovery** and provide post-action telemetry or an explicit recovery observation.
+7. Track the linked ticket and incident through the dashboard.
+8. Download the incident PDF from Incident Details.
+
+The supplied evaluation labels are kept separate from evidence passed to agents.
+
+---
+
+<p align="center">
+  <strong>Enterprise Copilot</strong><br/>
+  AI-assisted incident intelligence and IT support.
+</p>
