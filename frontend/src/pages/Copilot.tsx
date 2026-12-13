@@ -55,6 +55,18 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
     return ()=>{stopped=true;window.clearTimeout(retry);source?.close()}
   },[id])
 
+  // Fallback when live events don't arrive (proxy buffering, blocked stream, sleeping backend): while work is
+  // running, re-read the conversation every few seconds so the page never stays stuck on a finished run.
+  const busy=!!run?.busy
+  useEffect(()=>{
+    if(!id||!busy)return
+    const timer=window.setInterval(()=>detail.reload(),4000)
+    return ()=>window.clearInterval(timer)
+  },[id,busy])
+  useEffect(()=>{
+    if(active?.run&&!active.run.busy&&stream?.data.run?.busy)setStream(undefined)
+  },[active?.run?.busy])
+
   async function command(name:string,extra:Record<string,unknown>={}){
     const result=await action.run(()=>api<{conversation_id?:number}>('/conversations/'+id+'/commands','POST',{action:name,...extra}))
     if(result?.conversation_id&&String(result.conversation_id)!==String(id))go("copilot?id="+result.conversation_id)
