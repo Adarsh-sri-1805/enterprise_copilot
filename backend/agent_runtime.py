@@ -631,10 +631,9 @@ class Runtime:
             if not draft or draft.get("status") != "draft":
                 draft = fallback or {"title": incident.title, "description": incident.description,
                                      "priority": incident.severity, "category": incident.category}
-            logs = [(row_id, name) for row_id, name in db.execute(
-                select(LogFile.id, LogFile.name).where(LogFile.incident_id == incident.id).order_by(LogFile.id))]
-            # Logs stay linked through the incident; the ticket only references them, nothing is copied.
-            content = ticket_content(draft, escalation_reason(reason, state.get("clarification")), logs, next_steps)
+            # The ticket gets a short title and issue; the full draft stays with this investigation, and logs stay
+            # linked through the incident.
+            content = ticket_content(draft, escalation_reason(reason, state.get("clarification")))
             category = content["category"]
             if category and incident.category in GENERIC_CATEGORIES:
                 incident.category = category

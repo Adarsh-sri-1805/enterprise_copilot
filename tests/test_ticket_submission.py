@@ -5,12 +5,23 @@ Runs the real Flow, escalation tool and ticket worker with the stubbed LLM trans
 from sqlalchemy import func, select
 
 from backend.db import LogFile, Session, Ticket
-from backend.ticket_draft import OPERATOR_ESCALATION, TICKET_LIMIT, escalation_reason, ticket_content
+import re
+
+from backend.ticket_draft import OPERATOR_ESCALATION, escalation_reason, ticket_content
 from tests.conftest import wait_for
 from tests.test_agents import fake_llm, idle  # noqa: F401  (fixture re-export)
 from tests.test_clarification import ASK, REPORT, reply
 
 GENERIC = OPERATOR_ESCALATION
+
+
+def sentences(text):
+    return [part for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part]
+
+
+def assert_concise(issue):
+    assert 2 <= len(sentences(issue)) <= 3, issue
+    assert GENERIC not in issue and "EV-" not in issue and "###" not in issue and "\n" not in issue
 
 
 def escalate(client, conversation_id):
@@ -39,13 +50,12 @@ def test_latest_draft_becomes_the_ticket_and_survives_triage_and_reload(client, 
     ticket = client.get(f"/api/tickets/{run['ticket_id']}").json()
     assert ticket["title"] == draft["title"] and GENERIC not in ticket["title"]
     issue = ticket["description"]
-    for heading in ("Incident summary", "Affected system", "Device details", "Observed symptoms",
-                    "Reported error messages", "Available evidence and references", "Missing information",
-                    "Troubleshooting attempts", "Recommended next steps", "Reason for escalation"):
-        assert f"### {heading}\n" in issue
-    assert "### Affected system\nCorporate VPN" in issue and "- Authentication failed" in issue
-    assert "- The affected device" in issue and len(issue) <= TICKET_LIMIT
-    assert issue.rstrip().endswith("The operator escalated the incident to the support team.")
+    assert_concise(issue)
+    assert issue.startswith("Corporate VPN issue") and "Reported error: Authentication failed." in issue
+    assert issue.endswith("Escalated by the operator for support follow-up.")
+    assert "Collect" not in issue and "Automated" not in issue  # no next steps or troubleshooting lists
+    # The detailed draft stays with the investigation.
+    assert run["ticket_draft"]["revision"] == draft["revision"] and run["ticket_draft"]["missing_information"]
     assert ticket["severity"] == draft["priority"] and ticket["team"] == "Network Operations"
     assert f"Ticket draft revision {draft['revision']}" in ticket["summary"] and "Category: VPN" in ticket["summary"]
 
@@ -76,13 +86,12 @@ def test_without_a_valid_draft_the_ticket_is_built_from_records(client, indexed,
     assert run["ticket_draft"] is None and run["state"] == "awaiting_approval"
     run = escalate(client, conversation_id)
     ticket = client.get(f"/api/tickets/{run['ticket_id']}").json()
-    assert ticket["title"] and GENERIC not in ticket["title"]
-    assert "### Available evidence and references\n- EV-" in ticket["description"]
-    assert "### Troubleshooting attempts\n- Automated" in ticket["description"]
+    assert ticket["title"] and GENERIC not in ticket["title"] and ticket["title"] != "Reported from Copilot"
+    assert_concise(ticket["description"])
     assert "Built from incident records" in ticket["summary"]
 
 
-def test_attached_logs_are_referenced_not_copied(client, indexed, fake_llm):
+def test_logs_stay_linked_to_the_incident_and_are_not_copied(client, indexed, fake_llm):
     conversation_id, run = clarified(client, fake_llm)
     incident_id = client.get(f"/api/conversations/{conversation_id}").json()["incident_id"]
     csv = ("timestamp,asset_id,level,event,message\n"
@@ -91,31 +100,38 @@ def test_attached_logs_are_referenced_not_copied(client, indexed, fake_llm):
                        files={"file": ("qa-escalation.csv", csv.encode(), "text/csv")}).status_code == 201
     with Session() as db:
         before = db.scalar(select(func.count()).select_from(LogFile))
-        log_id = db.scalar(select(LogFile.id).where(LogFile.incident_id == incident_id))
     run = escalate(client, conversation_id)
     ticket = client.get(f"/api/tickets/{run['ticket_id']}").json()
-    assert f"- LOG-{log_id} · qa-escalation.csv (attached log file)" in ticket["description"]
+    assert ticket["incident_id"] == incident_id and "qa-escalation.csv" not in ticket["description"]
     with Session() as db:
         assert db.scalar(select(func.count()).select_from(LogFile)) == before
+        assert db.scalar(select(LogFile.incident_id).where(LogFile.name == "qa-escalation.csv")) == incident_id
 
 
-def test_ticket_content_is_redacted_bounded_and_grounded():
-    ev = "EV-" + "a" * 20
-    draft = {"title": "VPN down", "description": f"See {ev} and EV-ffffffffffffffffffff key=AIzaSyFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE",
-             "priority": "Critical", "category": "VPN", "affected_system": "Corporate VPN", "device": "Unknown",
-             "available_evidence": [f"{ev} · LOG-1/1"], "observed_symptoms": ["x" * 290] * 40,
-             "missing_information": [], "recommended_next_steps": ["Collect logs"], "revision": 7}
-    content = ticket_content(draft, "Reason", [(3, "client.log")], ["Collect logs", "Call user"])
+def test_ticket_content_is_concise_grounded_and_redacted():
+    draft = {"title": "VPN down", "description": "Long draft text " * 50, "priority": "Critical", "category": "VPN",
+             "affected_system": "Corporate VPN", "device": "SYN-001", "started": "9 am",
+             "observed_symptoms": ["Tunnel drops after login", "Reconnects fail", "Third symptom"],
+             "reported_errors": ["key=AIzaSyFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE Authentication failed"],
+             "available_evidence": ["EV-" + "a" * 20 + " · LOG-1/1"], "recommended_next_steps": ["Collect logs"],
+             "troubleshooting_attempts": ["Automated client check: fail"], "revision": 7}
+    content = ticket_content(draft, escalation_reason(GENERIC, {}))
     text = content["description"]
-    assert len(text) <= TICKET_LIMIT and content["severity"] == "Critical" and content["revision"] == 7
-    assert ev in text and "EV-ffff" not in text and "AIza" not in text
-    assert "- Collect logs\n- Call user" in text and "…and" in text
-    assert "### Missing information\nNone recorded." in text
-    # Unknown priority values fall back to a valid ticket severity.
-    assert ticket_content({**draft, "priority": "Urgent!"}, "r")["severity"] == "Medium"
+    assert text.startswith("Corporate VPN issue on SYN-001 since 9 am: Tunnel drops after login; Reconnects fail.")
+    assert "Third symptom" not in text and "AIza" not in text and "Long draft text" not in text
+    assert_concise(text)
+    assert content["title"] == "VPN down" and content["severity"] == "Critical" and content["revision"] == 7
+    assert ticket_content({**draft, "priority": "Urgent!"}, "r.")["severity"] == "Medium"
+    # Unknown values are never presented as facts; a generic title is replaced with confirmed details.
+    bare = ticket_content({"title": "Reported from Copilot", "description": "Something cannot connect since morning",
+                           "affected_system": "Unknown", "device": "Unknown"}, escalation_reason(GENERIC, {}))
+    assert bare["title"] == "Something cannot connect since morning" and "Unknown" not in bare["description"]
+    assert bare["description"] == ("Reported issue: Something cannot connect since morning. "
+                                   "Escalated by the operator for support follow-up.")
 
 
-def test_escalation_reason_explains_exhausted_clarification():
-    assert escalation_reason("Gateway outage confirmed.", None) == "Gateway outage confirmed."
-    assert "after 5 question(s)" in escalation_reason(GENERIC, {"exhausted": True, "asked": 5})
-    assert escalation_reason(GENERIC, {}) == "The operator escalated the incident to the support team."
+def test_escalation_reason_is_one_short_sentence():
+    assert escalation_reason("Gateway outage confirmed. More detail here.", None) == \
+        "Escalated because: Gateway outage confirmed."
+    assert escalation_reason(GENERIC, {"exhausted": True, "asked": 5}).startswith("Escalated because clarification")
+    assert escalation_reason(GENERIC, {}) == "Escalated by the operator for support follow-up."
