@@ -45,7 +45,10 @@ Enterprise Copilot combines a React frontend, FastAPI backend, and CrewAI-powere
 The application is password-protected. The first request after backend inactivity can take up to a minute while Render wakes the service. The sidebar displays the active frontend build ID.
 
 
+### Project Documentation/Report:
 
+
+**[Enterprise Copilot – Project Report (Group 2)](Enterprise_Copilot_Report_Group_2.docx)**
 
 
 ## Features
