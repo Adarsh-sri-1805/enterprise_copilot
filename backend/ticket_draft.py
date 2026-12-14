@@ -544,3 +544,79 @@ def continue_clarification(run, llm, generate=None):
     saved = _store(run, draft, label, base_revision=_revision(previous), clarification=clar, pause=pause,
                    message=message)
     return outcome if saved is not None else "stale"
+
+
+# ---- submitted ticket ----------------------------------------------------------------------------------------------
+
+SEVERITIES = ("Low", "Medium", "High", "Critical")
+GENERIC_CATEGORIES = ("Unclassified", "Conversation", "IT Support")
+OPERATOR_ESCALATION = "Operator requested support escalation."
+TICKET_LIMIT = 3900  # stays below the 4,000-character limit of the ticket edit form, so the ticket remains editable
+
+
+def records_draft(context, run_state):
+    """A deterministic draft built only from stored records, for escalation without a valid draft."""
+    clar = run_state.get("clarification")
+    reason_kind = "needs_details" if clar else "escalation"
+    facts = collect_facts(context, run_state, reason_kind, clar)
+    return {**assemble(facts, None, None, clar), "source": "records", "notice": ""}
+
+
+def escalation_reason(reason_text, clar):
+    if reason_text != OPERATOR_ESCALATION:
+        return reason_text
+    if (clar or {}).get("exhausted"):
+        return (f"Clarification stopped after {clar.get('asked', 0)} question(s) without enough information for a "
+                "reliable investigation. The operator escalated the incident to the support team.")
+    return "The operator escalated the incident to the support team."
+
+
+def ticket_content(draft, reason_text, logs=(), next_steps=()):
+    """Title, structured issue description, severity and category for a submitted ticket.
+    Everything comes from the (already grounded and redacted) draft, the stored log list and the escalation reason."""
+    valid = {item.split(" · ", 1)[0] for item in draft.get("available_evidence") or []}
+    clean = lambda text, limit=600: _clean(text, valid, limit)  # noqa: E731
+    device = draft.get("device") or "Unknown"
+    references = [*(draft.get("available_evidence") or []),
+                  *(f"LOG-{log_id} · {clean(name, 120)} (attached log file)" for log_id, name in logs)]
+    steps = list(dict.fromkeys([*(draft.get("recommended_next_steps") or []), *(next_steps or [])]))
+    sections = [
+        ("Incident summary", clean(draft.get("description") or draft.get("title") or "No summary recorded.", 1500)),
+        ("Affected system", clean(draft.get("affected_system") or "Unknown", 120)),
+        ("Device details", clean(device + (f" · Started: {draft['started']}" if draft.get("started") else ""), 200)),
+        ("Observed symptoms", draft.get("observed_symptoms") or []),
+        ("Reported error messages", draft.get("reported_errors") or []),
+        ("Available evidence and references", references),
+        ("Missing information", draft.get("missing_information") or []),
+        ("Troubleshooting attempts", draft.get("troubleshooting_attempts") or []),
+        ("Recommended next steps", steps),
+        ("Reason for escalation", clean(reason_text, 600)),
+    ]
+
+    def render(cap):
+        parts = []
+        for heading, body in sections:
+            if isinstance(body, list):
+                items = [clean(item, 300) for item in body if item][:cap]
+                more = len([item for item in body if item]) - len(items)
+                text = "\n".join(f"- {item}" for item in items) or "None recorded."
+                if more > 0:
+                    text += f"\n- …and {more} more"
+            else:
+                text = body
+            parts.append(f"### {heading}\n{text}")
+        return "\n\n".join(parts)
+
+    description = render(12)
+    for cap in (8, 5, 3, 1):
+        if len(description) <= TICKET_LIMIT:
+            break
+        description = render(cap)
+    if len(description) > TICKET_LIMIT:
+        description = description[:TICKET_LIMIT].rsplit("\n", 1)[0] + "\n…"
+    priority = draft.get("priority")
+    return {"title": clean(draft.get("title") or "Support escalation", 100),
+            "description": description,
+            "severity": priority if priority in SEVERITIES else "Medium",
+            "category": clean(draft.get("category") or "", 80),
+            "revision": draft.get("revision")}

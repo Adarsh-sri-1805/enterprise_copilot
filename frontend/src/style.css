@@ -114,3 +114,6 @@ textarea{resize:vertical}.field{display:grid;gap:6px}.field>span{font-size:12px;
 .draft-progress .bar i{display:block;height:100%;background:var(--accent);transition:width .4s ease}
 .clarify{display:grid;gap:8px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:6px;padding:10px 12px;background:var(--surface)}
 @media (prefers-reduced-motion:reduce){.draft-field.recent{animation:none}.draft-progress .bar i{transition:none}}
+.ticket-issue{display:grid;gap:8px;border:1px solid var(--line);border-radius:6px;padding:12px 14px;background:var(--surface);max-height:420px;overflow:auto}
+.ticket-issue h3{font-size:14px;margin:12px 0 4px}.ticket-issue h3:first-child{margin-top:0}
+.ticket-issue ul{margin:0;padding-left:18px;display:grid;gap:3px}.ticket-issue p{line-height:1.55;white-space:pre-wrap}

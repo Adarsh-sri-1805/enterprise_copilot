@@ -1,3 +1,4 @@
+import Markdown from 'react-markdown'
 import { useEffect,useState } from 'react'
 import { Plus } from 'lucide-react'
 import { api,params } from '../api'
@@ -41,6 +42,10 @@ export function Tickets({notify,route,go}:{notify:Notify;route:URLSearchParams;g
   {id&&!item?<State loading={requested.loading} error={requested.error}/>:<>
   {item&&<div className="form-grid">
     <p><Badge>{'P'+item.priority}</Badge> {item.analysis?.provisional?'Provisional priority':'Current priority'} · {item.analysis_state}</p>
+    <section className="ticket-issue" aria-label="Issue details">
+      <h3>{item.title}</h3>
+      <div className="assistant-markdown"><Markdown skipHtml>{item.description}</Markdown></div>
+    </section>
     {item.analysis?.error&&<State error={item.analysis.error}/>}
     {item.analysis?.question&&<p><strong>Awaiting information</strong> ? {item.analysis.question}</p>}
     {item.analysis?.recommended_team&&<p><strong>Suggested team</strong> ? {item.analysis.recommended_team}</p>}
@@ -78,7 +83,7 @@ export function Tickets({notify,route,go}:{notify:Notify;route:URLSearchParams;g
     {!item&&<Field label="Linked incident (optional)"><select name="incident_id"><option value="">Create from this ticket</option>{incidents.data?.map(x=><option key={x.id} value={x.id}>{num(x.id)} · {x.title}</option>)}</select></Field>}
     <Field label="Short title"><input name="title" maxLength={100} defaultValue={item?.title??""}/></Field>
     <Field label="Attach log"><input name="log_file" type="file" accept=".csv,.json,.txt,.log"/></Field>
-    <Field label="Issue"><textarea name="description" rows={3} defaultValue={item?.description} required/></Field>
+    <Field label="Issue"><textarea name="description" rows={item&&item.description.length>300?14:3} maxLength={4000} defaultValue={item?.description} required/></Field>
     <div className="form-pair">
       <Field label="Reported severity"><select name="severity" defaultValue={item?.severity??'Medium'}>{severities.map(x=><option key={x}>{x}</option>)}</select></Field>
       <Field label="Priority override"><select name="priority_override" defaultValue=""><option value="">Keep automatic or saved priority</option>{[1,2,3,4].map(x=><option key={x} value={x}>P{x}</option>)}</select></Field>

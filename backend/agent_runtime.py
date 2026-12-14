@@ -28,7 +28,8 @@ from backend.db import (Activity, Asset, Conversation, Diagnostic, Evidence, Hyp
 from backend.diagnostics import verify_recovery
 from backend.evidence import record_citations, record_provenance
 from backend.observability import log_context
-from backend.ticket_draft import copy_clarification, public_clarification, retire, stamp
+from backend.ticket_draft import (GENERIC_CATEGORIES, copy_clarification, escalation_reason, public_clarification,
+                                  records_draft, retire, stamp, ticket_content)
 
 logger = logging.getLogger(__name__)
 BOOT_ID = f"{socket.gethostname()[:40]}-{os.getpid()}-{uuid4().hex[:8]}"
@@ -609,6 +610,15 @@ class Runtime:
             return check
 
     def escalate(self, reason, next_steps=()):
+        # Records-based fallback, built before the locked transaction, for when no valid draft exists.
+        try:
+            fallback = records_draft(self.context(include_results=True), self.state())
+        except Cancelled:
+            raise
+        except Exception as exc:
+            logger.warning("Records draft unavailable for escalation", extra={
+                "event": "ticket_draft.failed", "error_type": type(exc).__name__})
+            fallback = None
         with Session.begin() as db:
             serialize(db)
             row = self.row(db)
@@ -616,29 +626,41 @@ class Runtime:
             link = db.get(Escalation, incident.id)
             state = row.data_state
             existing_ticket = db.get(Ticket,state.get("origin_ticket")) if state.get("origin_ticket") else None
+            # The latest draft revision is read inside this transaction, so submission always uses the newest one.
+            draft = state.get("ticket_draft")
+            if not draft or draft.get("status") != "draft":
+                draft = fallback or {"title": incident.title, "description": incident.description,
+                                     "priority": incident.severity, "category": incident.category}
+            logs = [(row_id, name) for row_id, name in db.execute(
+                select(LogFile.id, LogFile.name).where(LogFile.incident_id == incident.id).order_by(LogFile.id))]
+            # Logs stay linked through the incident; the ticket only references them, nothing is copied.
+            content = ticket_content(draft, escalation_reason(reason, state.get("clarification")), logs, next_steps)
+            category = content["category"]
+            if category and incident.category in GENERIC_CATEGORIES:
+                incident.category = category
+            trace = f"Category: {category or incident.category}" + (
+                f" · Ticket draft revision {content['revision']}" if content["revision"] else " · Built from incident records")
             if link:
                 ticket = db.get(Ticket, link.ticket_id)
             elif existing_ticket and existing_ticket.incident_id == incident.id:
+                # A ticket the operator created keeps its own issue text; the escalation details are added to it.
                 ticket = existing_ticket
                 ticket.status = "Escalated"
-                ticket.summary = "\n".join([ticket.summary,reason,*next_steps]).strip()
+                ticket.title = ticket.title or content["title"]
+                ticket.summary = "\n\n".join(part for part in [ticket.summary, trace, content["description"]] if part)
                 db.add(Escalation(id=incident.id,ticket_id=ticket.id))
             else:
                 hypotheses = [item["payload"] for item in saved_outputs(db, self.id, Hypothesis)
                               if item["payload"].get("batch") == state.get("hypothesis_batch")]
                 diagnostics = saved_outputs(db, self.id, Diagnostic)[-12:]
-                attempts = [item["payload"] for item in saved_outputs(db, self.id, Resolution)
-                            if item["payload"].get("kind") in ("action", "verification")]
-                evidence = self.compact_evidence(db, state.get("evidence_ids", []))
-                service = (state.get("intake") or {}).get("service", incident.category)
-                parts = [f"Service: {service}. Device: {incident.asset_id or 'Unassigned'}.", incident.description,
-                         "Hypotheses: " + "; ".join(f"{x['confidence']} · {x['cause']}" for x in hypotheses),
-                         "Evidence: " + "; ".join(f"{x['id']} {x['source']}" for x in evidence),
-                         "Diagnostics: " + "; ".join(f"{x['payload'].get('check')}: {x['payload'].get('result')}" for x in diagnostics),
-                         "Attempts: " + "; ".join(str(x.get("action") or x.get("result")) for x in attempts),
-                         "Next steps: " + "; ".join(next_steps or ["Review the evidence and obtain fresh device and gateway logs."])]
-                ticket = Ticket(incident_id=incident.id, severity=incident.severity, description=reason[:4000],
-                                status="Open", team="Network Operations" if incident.category.lower() == "vpn" else "Service Desk",
+                parts = [trace,
+                         "Hypotheses: " + ("; ".join(f"{x['confidence']} · {x['cause']}" for x in hypotheses) or "None"),
+                         "Diagnostics: " + ("; ".join(f"{x['payload'].get('check')}: {x['payload'].get('result')}"
+                                                      for x in diagnostics) or "None")]
+                team_category = (category or incident.category).lower()
+                ticket = Ticket(incident_id=incident.id, title=content["title"], severity=content["severity"],
+                                description=content["description"], status="Open",
+                                team="Network Operations" if team_category == "vpn" else "Service Desk",
                                 summary="\n".join(parts))
                 db.add(ticket)
                 db.flush()

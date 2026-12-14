@@ -42,6 +42,11 @@ def answer(schema, ids):
         # Cites a real evidence ID if one was supplied plus a fabricated one that must never reach the operator.
         return {"answer":f"The client is outdated, see {' and '.join(ids[:1]+['EV-ffffffffffffffffffff'])}.",
                 "evidence_ids":ids[:1]+["EV-ffffffffffffffffffff"]}
+    if schema=="Assessment":
+        # Ticket triage suggests its own generic title and summary; they must never replace the submitted issue.
+        return {"title":"Generic VPN problem","recommended_team":"Service Desk","category":"VPN","priority":3,
+                "summary":"Generic triage summary.","next_action":"Review the ticket.","missing_information":[],
+                "requires_investigation":False}
     if schema=="TicketDraftText":
         return {"title":"VPN disconnects; details needed","description":"The reporter says the VPN disconnects.",
                 "observed_symptoms":["VPN disconnects"],"missing_information":["Device name"],
