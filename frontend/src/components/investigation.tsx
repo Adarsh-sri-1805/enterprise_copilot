@@ -1,5 +1,5 @@
 import type { Evidence,Output } from '../types'
-import type { Proposal,Run,Stage } from '../investigation'
+import type { Proposal,Run,Stage,TicketDraft } from '../investigation'
 import { Badge,Card,State } from './ui'
 
 export function citations(value:unknown,evidence:Evidence[]) {
@@ -61,3 +61,24 @@ export function Recommendation({proposal,evidence,run}:{proposal:Proposal;eviden
   </div>
 }
 
+function DraftList({label,items,empty}:{label:string;items?:string[];empty:string}) {
+  return <div><strong>{label}</strong>{items?.length?<ul className="resolution-steps">{items.map((item,i)=><li key={i}>{item}</li>)}</ul>:<p className="muted">{empty}</p>}</div>
+}
+
+/** Ticket draft prepared when an investigation stops for lack of evidence. It is never submitted automatically. */
+export function TicketDraftView({draft}:{draft:TicketDraft}) {
+  if(draft.status==='failed')
+    return <p className="muted" role="status">{draft.notice||'A ticket draft could not be prepared. The investigation result above is unchanged.'}</p>
+  return <div className="result-list">
+    {draft.source==='fallback'&&<p className="muted" role="status">{draft.notice}</p>}
+    <p><strong>{draft.title}</strong></p>
+    <div className="actions wrap"><Badge>Draft</Badge>{draft.priority&&<Badge>{draft.priority}</Badge>}{draft.category&&<Badge>{draft.category}</Badge>}</div>
+    <p className="muted">Affected system · {draft.affected_system||'Unknown'} · Device · {draft.device||'Unknown'}</p>
+    {draft.description&&<p>{draft.description}</p>}
+    <DraftList label="Observed symptoms" items={draft.observed_symptoms} empty="None reported yet."/>
+    <DraftList label="Available evidence" items={draft.available_evidence} empty="No evidence is recorded for this incident."/>
+    <DraftList label="Missing information" items={draft.missing_information} empty="None listed."/>
+    <DraftList label="Troubleshooting so far" items={draft.troubleshooting_attempts} empty="No troubleshooting is recorded."/>
+    <DraftList label="Recommended next steps" items={draft.recommended_next_steps} empty="None listed."/>
+  </div>
+}

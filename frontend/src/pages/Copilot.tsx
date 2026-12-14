@@ -5,7 +5,7 @@ import { ArrowRight, FlaskConical, Plus, Send, Upload } from 'lucide-react'
 import { api,apiUrl,openProtected,ticketUrl } from '../api'
 import { useAction,useQuery } from '../hooks'
 import { Badge,Button,Card,Field,Heading,Modal,State,num } from '../components/ui'
-import { Citations,Recommendation } from '../components/investigation'
+import { Citations,Recommendation,TicketDraftView } from '../components/investigation'
 import { EvidenceList,type Notify } from './Incidents'
 import type { Asset,Conversation,ConversationDetail,Incident } from '../types'
 import type { Demo,Snapshot } from '../investigation'
@@ -160,6 +160,9 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
           </>}
           {['rejected','recovery_failed','awaiting_approval'].includes(run.state)&&<Button disabled={!canRun} onClick={()=>void command('alternative')}>Still having problems</Button>}
         </footer>
+      </Card>}
+      {run?.ticket_draft&&<Card title="Support ticket draft" action={<span className="muted">Not submitted · use Create support ticket to escalate</span>}>
+        <TicketDraftView draft={run.ticket_draft}/>
       </Card>}
       {evidence.length>0&&<details className="card"><summary>Sources and incident records</summary><EvidenceList items={evidence}/></details>}
     </>}

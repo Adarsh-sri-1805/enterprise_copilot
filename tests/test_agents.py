@@ -42,6 +42,10 @@ def answer(schema, ids):
         # Cites a real evidence ID if one was supplied plus a fabricated one that must never reach the operator.
         return {"answer":f"The client is outdated, see {' and '.join(ids[:1]+['EV-ffffffffffffffffffff'])}.",
                 "evidence_ids":ids[:1]+["EV-ffffffffffffffffffff"]}
+    if schema=="TicketDraftText":
+        return {"title":"VPN disconnects; details needed","description":"The reporter says the VPN disconnects.",
+                "observed_symptoms":["VPN disconnects"],"missing_information":["Device name"],
+                "recommended_next_steps":["Collect VPN client logs from the device"]}
     raise AssertionError(f"Unexpected schema {schema}")
 
 
@@ -58,6 +62,8 @@ class FakeLLM:
         self.fail=None
         self.gate=None
         self.incomplete={}  # schema title -> number of incomplete answers still to return
+        self.patch={}  # schema title -> fields merged into the canned answer
+        self.raw={}  # schema title -> raw text returned instead of JSON (malformed output)
 
     def __call__(self, provider, model, messages, override=None, *, deadline=None, cancelled=None):
         prompt="\n".join(str(message.get("content","")) for message in messages)
@@ -69,8 +75,10 @@ class FakeLLM:
             raise self.fail
         if self.fail:
             raise ValueError(self.fail)
+        if schema in self.raw:
+            return "Final Answer: "+self.raw[schema]
         ids=list(dict.fromkeys(EVIDENCE.findall(prompt)))
-        result=answer(schema,ids)
+        result={**answer(schema,ids),**self.patch.get(schema,{})}
         if self.incomplete.get(schema):
             # Simulate a real model that drops required fields (the production failure mode).
             self.incomplete[schema]-=1

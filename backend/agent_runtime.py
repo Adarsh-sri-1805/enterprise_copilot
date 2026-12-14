@@ -75,7 +75,7 @@ def public_run(db, row):
             "approval": state.get("approval"), "verification": state.get("verification"),
             "ticket_id": state.get("ticket_id"), "intake": state.get("intake"),
             "summary": state.get("summary"), "question": state.get("question"),
-            "retry_mode": state.get("retry_mode")}
+            "retry_mode": state.get("retry_mode"), "ticket_draft": state.get("ticket_draft")}
 
 
 def queue(db, row, mode):
@@ -96,7 +96,7 @@ def queue(db, row, mode):
     row.data_state = {**row.data_state, "previous_state": previous, "retry_mode": mode,
                       "error": None, "question": None if mode == "investigate" else row.data_state.get("question")}
     if mode == "investigate":
-        row.data_state = {**row.data_state,"proposal":None,"approval":None,"verification":None}
+        row.data_state = {**row.data_state,"proposal":None,"approval":None,"verification":None,"ticket_draft":None}
     if mode != "question":
         run.state = "queued"
     db.add(Stage(investigation_id=row.id, agent="Workbench", label="Queued", detail=mode.capitalize()))
@@ -419,6 +419,17 @@ class Runtime:
             db.flush()
             record_citations(db, self.id, "follow_up", message.id, AGENTS["resolution"], True, body, cites=valid)
 
+    def state(self):
+        with Session() as db:
+            return dict(self.row(db).data_state)
+
+    def save_ticket_draft(self, draft, label):
+        with Session.begin() as db:
+            row = self.row(db)
+            row.data_state = {**row.data_state, "ticket_draft": draft}
+            db.add(Stage(investigation_id=self.id, agent=AGENTS["support"], label=label,
+                         detail=draft.get("notice") or draft.get("title", "")))
+
     def pause(self, state, question):
         with Session.begin() as db:
             row = self.row(db)
@@ -487,6 +498,8 @@ class Runtime:
                 "proposal": {"id": proposed.id, **public_result},
                 "approval": None,
                 "verification": None,
+                # A new recommendation supersedes any earlier insufficient-evidence ticket draft.
+                "ticket_draft": None,
             }
             disposition = result["disposition"]
             if disposition == "request_logs":

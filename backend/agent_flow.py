@@ -14,6 +14,7 @@ from backend.crew_tasks import RESOLUTION, reason
 from backend.db import Evidence, Session
 from backend.provider import configured_targets, crewai_llm, metric
 from backend.support import answer, passages
+from backend.ticket_draft import draft_ticket
 from backend.workflow import collect
 
 CHECKS = {
@@ -54,8 +55,11 @@ def execute_flow(run, mode):
                         "practical solution. Compare at least two when supported in solution_comparisons, with action, evidence, compatibility, risk and reversibility. Treat operator observations as reported evidence. Never claim a server-side cause is confirmed without independent telemetry. Apply protocol-specific advice only if the protocol is known. For demos select simulation_actions matching the recommended steps.",
                         EvaluatedResolution, context)
         result["reason"] = result["likely_issue"] + "\n\n" + result["reason"]
-        if run.save_recommendation(result) == "escalate":
+        disposition = run.save_recommendation(result)
+        if disposition == "escalate":
             escalation_tool(run, result["reason"], result["next_steps"]).run()
+        elif disposition == "request_logs":
+            draft_ticket(run, llm, "needs_logs")
 
     class IncidentFlow(Flow):
         _skip_auto_memory: ClassVar[bool] = True
@@ -119,6 +123,7 @@ def execute_flow(run, mode):
             run.save_hypotheses(result, "initial")
             if result["clarification"] and not context["attached_logs"]:
                 run.pause("needs_details", result["clarification"])
+                draft_ticket(run, llm, "needs_details")
                 return None
             return result
 
