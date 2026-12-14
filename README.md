@@ -222,15 +222,125 @@ Set priority of TKT-0002 to P2
 
 Closure requires the necessary facts, including root cause, corrective action, and recovery confirmation. If information is missing, the Assistant asks for it rather than inventing values.
 
-### Ticket drafts for insufficient evidence
+### Ticket Drafts for Insufficient Evidence
 
-An investigation can pause because the evidence is not enough for a reliable answer: either the Assistant needs more details (`needs_details`) or it needs logs (`needs_logs`). In that case `backend/ticket_draft.py` prepares a help-desk ticket **draft**. The API returns it as `run.ticket_draft`, and the AI Assistant page shows it in a "Support ticket draft" card.
+### Use Case Task
 
-- Priority, category, affected system, evidence IDs and troubleshooting attempts come only from stored records. The model writes only the wording: title, description, symptoms, missing information and next steps.
-- Evidence IDs that are not on record become `[unverified citation]`, and secrets are redacted.
-- If the model fails or returns invalid output, a fallback draft is built from the records only, with a notice. If even that fails, the run keeps its result and the card shows a short message.
-- The draft is never submitted automatically. **Create support ticket** still creates the real local ticket.
-- Normal investigations with enough evidence do not produce a draft.
+When an investigation cannot proceed reliably due to missing information or insufficient evidence, the system prepares a structured support ticket draft for the operator.
+
+This use case handles two scenarios:
+
+- **Needs Details (`needs_details`):** Essential incident information, such as the affected device, service, or error message, is missing. The Assistant asks follow-up questions to collect the required details.
+- **Needs Logs (`needs_logs`):** The investigation requires additional logs before a reliable resolution can be recommended. The operator is prompted to attach the relevant logs or provide further information.
+
+The workflow allows the operator to:
+
+1. Answer clarification questions or provide additional evidence.
+2. Review the generated support ticket draft.
+3. Inspect available evidence, missing information, and troubleshooting already performed.
+4. Create a real support ticket only after reviewing the draft.
+
+The draft is never submitted automatically. The operator remains responsible for approving its submission.
+
+### Implementation
+
+The ticket-drafting workflow is implemented in `backend/ticket_draft.py` and integrated into the existing CrewAI investigation flow.
+
+**1. Structured Draft Generation**
+
+The system prepares a structured draft containing:
+
+- Title, description, category, and priority.
+- Affected system and device information.
+- Observed symptoms and reported errors.
+- Available evidence and missing information.
+- Troubleshooting attempts and recommended next steps.
+
+The API exposes the draft through `run.ticket_draft`, which the frontend displays in a **Support ticket draft** card.
+
+**2. Separation of Facts and AI-Generated Content**
+
+To prevent hallucinated ticket information:
+
+- Factual fields such as priority, category, affected system, evidence IDs, and troubleshooting attempts are taken from stored records.
+- The LLM generates only the descriptive wording, including the title, description, symptoms, missing-information details, and recommended next steps.
+- Unknown evidence IDs are marked as `[unverified citation]`.
+- Sensitive information, including passwords, API keys, and bearer tokens, is redacted.
+- The model is instructed not to invent a confirmed root cause or claim that a fix has been performed.
+
+**3. Interactive Clarification**
+
+For `needs_details`, the system can ask the operator targeted follow-up questions to collect missing information.
+
+- Supports suggested answers, custom responses, and an option to indicate that the information is unknown.
+- Tracks previously answered information to avoid repeating questions.
+- Limits clarification to five questions before recommending escalation.
+
+**4. Failure Handling and Deterministic Fallback**
+
+The workflow handles LLM failures without losing the investigation result:
+
+- **Generated:** The LLM produces a response that passes schema validation.
+- **Fallback:** If the LLM times out, errors, or returns invalid output, the system builds a draft using stored records only.
+- **Failed:** If the required records cannot be read or the draft cannot be assembled, the draft is marked as failed with a user-friendly message.
+
+Raw LLM output and internal error details are not exposed to the operator.
+
+**5. Persistence and Revision Tracking**
+
+Drafts and clarification state are persisted through `backend/agent_runtime.py`.
+
+- Draft updates are saved transactionally.
+- Revision numbers prevent stale updates from overwriting newer drafts.
+- Changes are tracked, with recent revision history retained.
+- Existing investigation results and clarification questions remain intact if draft generation fails.
+
+**6. Frontend Integration and Ticket Creation**
+
+The frontend displays the draft, its status, available information, missing details, and clarification prompts.
+
+The operator can review the draft and explicitly select **Create support ticket** to submit it through the existing ticket-management workflow.
+
+The draft itself remains separate from an actual support ticket. Investigations with sufficient evidence continue through the normal resolution workflow without generating a ticket draft.
+
+### Updated Architecture - Ticket Draft Integration
+
+The following architecture extends the existing investigation workflow with ticket-draft generation for insufficient-evidence scenarios.
+
+```mermaid
+flowchart LR
+    UI["React Frontend"] --> API["FastAPI Backend"]
+    API --> FLOW["CrewAI Investigation Flow"]
+
+    FLOW --> INTAKE["Incident Intake"]
+    INTAKE --> RETRIEVAL["Evidence Retrieval (RAG)"]
+    RETRIEVAL --> INVESTIGATION["Investigation Agent"]
+    INVESTIGATION --> DIAGNOSTICS["Diagnostic Checks"]
+    DIAGNOSTICS --> RESOLUTION["Resolution Agent"]
+
+    RESOLUTION --> DECISION{"Evidence sufficient?"}
+
+    DECISION -->|Yes| NORMAL["Normal Resolution Workflow"]
+    DECISION -->|needs_details| DETAILS["Clarification Questions"]
+    DECISION -->|needs_logs| LOGS["Request Additional Logs"]
+
+    DETAILS --> DRAFT["Ticket Draft Node"]
+    LOGS --> DRAFT
+
+    DRAFT --> VALIDATION["Schema Validation and Fallback"]
+    VALIDATION --> PERSIST["Persist Draft and Revision State"]
+
+    PERSIST --> DB[("TiDB / SQLite")]
+    PERSIST --> CARD["Support Ticket Draft Card"]
+
+    CARD --> OPERATOR{"Operator Decision"}
+    OPERATOR -->|Create Ticket| TICKET["Create Local Support Ticket"]
+    OPERATOR -->|Provide Details / Logs| RESUME["Update Investigation Context"]
+
+    RESUME --> FLOW
+    TICKET --> DB
+    NORMAL --> DB
+```
 
 ## Live updates and background execution
 
