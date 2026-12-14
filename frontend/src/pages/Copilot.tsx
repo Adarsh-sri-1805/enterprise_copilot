@@ -108,11 +108,11 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
                           :<a href={href} target="_blank" rel="noreferrer">{children}</a>}}>{formatAssistant(note.body)}</Markdown><Button variant="ghost" onClick={()=>void navigator.clipboard.writeText(note.body).then(()=>notify('Response copied')).catch(()=>notify('Clipboard is unavailable',true))}>Copy response</Button></div>:<p>{note.body}</p>}
             <Citations evidence={evidence} ids={note.role==='assistant'?note.body.match(/EV-[a-f0-9]{20}\b/g):[]}/>
           </article>):<State text="Record the issue or ask a question about this incident."/>}</div>
-          <form className="composer" onSubmit={async e=>{e.preventDefault();if(await command(waiting?'answer':'question',{body:message,asset_id:device||undefined})){setMessage('');setDevice('')}}}>
-            <Field label={waiting?'Reply to Copilot':'Message'}><textarea placeholder={waiting?'Provide the requested details':'Ask about findings or describe new evidence'} value={message} onChange={e=>setMessage(e.target.value)} rows={3} maxLength={4000} required/></Field>
+          <form className="composer" onSubmit={async e=>{e.preventDefault();if(await command(waiting?'answer':'question',{body:message.trim()||(waiting&&device?'The affected device is '+device+'.':message),asset_id:device||undefined})){setMessage('');setDevice('')}}}>
+            <Field label={waiting?'Reply to Copilot':'Message'}><textarea placeholder={waiting?'Provide the requested details':'Ask about findings or describe new evidence'} value={message} onChange={e=>setMessage(e.target.value)} rows={3} maxLength={4000} required={!(waiting&&device)}/></Field>
             {waiting&&!active.context.synthetic&&<Field label="Associate device"><select value={device} onChange={e=>setDevice(e.target.value)}><option value="">Keep current device</option>{assets.data?.map(x=><option value={x.id} key={x.id}>{x.id} · {x.owner}</option>)}</select></Field>}
             <div className="actions wrap">
-              <Button variant="primary" disabled={!canRun||!message.trim()}><Send size={15}/> {waiting?'Continue investigation':'Send message'}</Button>
+              <Button variant="primary" disabled={!canRun||(!message.trim()&&!(waiting&&device))}><Send size={15}/> {waiting?'Continue investigation':'Send message'}</Button>
             </div>
           </form>
           {run?.busy&&<div className="card assistant-lifecycle">
@@ -161,8 +161,12 @@ export function Copilot({notify,go,route}:{notify:Notify;go:(path:string)=>void;
           {['rejected','recovery_failed','awaiting_approval'].includes(run.state)&&<Button disabled={!canRun} onClick={()=>void command('alternative')}>Still having problems</Button>}
         </footer>
       </Card>}
-      {run?.ticket_draft&&<Card title="Support ticket draft" action={<span className="muted">Not submitted · use Create support ticket to escalate</span>}>
-        <TicketDraftView draft={run.ticket_draft}/>
+      {run?.ticket_draft&&<Card title="Support ticket draft" action={<span className="muted">Not submitted</span>}>
+        <TicketDraftView draft={run.ticket_draft} run={run} disabled={!canRun} answer={extra=>void command('answer',extra)}/>
+        {run.ticket_draft.status!=='not_required'&&<footer className="actions wrap resolution-controls">
+          {run.ticket_id?<a className="text-link" href={'#tickets?id='+run.ticket_id}>{num(run.ticket_id,'TKT')} · Support ticket created</a>
+            :run.state!=='resolved'&&<Button variant="primary" disabled={!canRun} onClick={()=>void command('escalate')}>Create support ticket</Button>}
+        </footer>}
       </Card>}
       {evidence.length>0&&<details className="card"><summary>Sources and incident records</summary><EvidenceList items={evidence}/></details>}
     </>}

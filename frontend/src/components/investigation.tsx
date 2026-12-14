@@ -1,6 +1,7 @@
 import type { Evidence,Output } from '../types'
-import type { Proposal,Run,Stage,TicketDraft } from '../investigation'
-import { Badge,Card,State } from './ui'
+import type { ReactNode } from 'react'
+import type { Clarification,Proposal,Run,Stage,TicketDraft } from '../investigation'
+import { Badge,Button,Card,State } from './ui'
 
 export function citations(value:unknown,evidence:Evidence[]) {
   const valid=new Set(evidence.map(item=>item.id))
@@ -61,24 +62,66 @@ export function Recommendation({proposal,evidence,run}:{proposal:Proposal;eviden
   </div>
 }
 
-function DraftList({label,items,empty}:{label:string;items?:string[];empty:string}) {
-  return <div><strong>{label}</strong>{items?.length?<ul className="resolution-steps">{items.map((item,i)=><li key={i}>{item}</li>)}</ul>:<p className="muted">{empty}</p>}</div>
+const when=(value?:string)=>value?new Date(value).toLocaleString():''
+
+function DraftField({name,label,changed,children}:{name:string;label:string;changed:string[];children:ReactNode}) {
+  return <div className={changed.includes(name)?'draft-field recent':'draft-field'}><strong>{label}</strong>{children}</div>
+}
+
+function DraftList({name,label,items,empty,changed}:{name:string;label:string;items?:string[];empty:string;changed:string[]}) {
+  return <DraftField name={name} label={label} changed={changed}>
+    {items?.length?<ul className="resolution-steps">{items.map((item,i)=><li key={i}>{item}</li>)}</ul>:<p className="muted">{empty}</p>}
+  </DraftField>
+}
+
+/** Focused clarification question with selectable answers. Typed answers use the reply box above. */
+function ClarificationPrompt({clarification,disabled,answer}:{clarification:Clarification;disabled:boolean;answer:(extra:Record<string,unknown>)=>void}) {
+  const pending=clarification.pending
+  if(!pending)return null
+  return <div className="clarify" role="group" aria-label="Clarification question">
+    <p className="muted">Question {pending.round} of up to {clarification.max}</p>
+    <p><strong>{pending.question}</strong></p>
+    <div className="actions wrap">
+      {pending.options.map(option=><Button key={option} variant="outline" disabled={disabled} onClick={()=>answer({body:option,reply:'option'})}>{option}</Button>)}
+      {pending.field!=='logs'&&<Button variant="ghost" disabled={disabled} onClick={()=>answer({reply:'unknown'})}>I don&apos;t know</Button>}
+      <Button variant="ghost" disabled={disabled} onClick={()=>answer({reply:'skip'})}>Skip question</Button>
+    </div>
+    <p className="muted">{pending.field==='device'?'Choose the device in “Associate device” below the reply box, or describe it there.':'Or type your own answer in the reply box.'}</p>
+  </div>
 }
 
 /** Ticket draft prepared when an investigation stops for lack of evidence. It is never submitted automatically. */
-export function TicketDraftView({draft}:{draft:TicketDraft}) {
+export function TicketDraftView({draft,run,disabled=true,answer}:{draft:TicketDraft;run?:Run;disabled?:boolean;answer?:(extra:Record<string,unknown>)=>void}) {
+  const updating=!!run?.busy&&run.retry_mode==='clarify'
   if(draft.status==='failed')
     return <p className="muted" role="status">{draft.notice||'A ticket draft could not be prepared. The investigation result above is unchanged.'}</p>
+  const changed=draft.revision&&draft.revision>1?draft.changed??[]:[]
+  const progress=draft.progress
+  const body=<>
+    <div className="actions wrap"><Badge>{draft.status==='not_required'?'No longer required':'Draft'}</Badge>{draft.priority&&<Badge>{draft.priority}</Badge>}{draft.category&&<Badge>{draft.category}</Badge>}</div>
+    <DraftField name="title" label="Title" changed={changed}><p>{draft.title}</p></DraftField>
+    <div className="draft-grid">
+      <DraftField name="affected_system" label="Affected system" changed={changed}><p>{draft.affected_system||'Unknown'}</p></DraftField>
+      <DraftField name="device" label="Device" changed={changed}><p>{draft.device||'Unknown'}</p></DraftField>
+      {draft.started&&<DraftField name="started" label="Started" changed={changed}><p>{draft.started}</p></DraftField>}
+    </div>
+    {draft.description&&<DraftField name="description" label="Description" changed={changed}><p>{draft.description}</p></DraftField>}
+    {!!draft.reported_errors?.length&&<DraftList name="reported_errors" label="Reported error messages" items={draft.reported_errors} empty="" changed={changed}/>}
+    <DraftList name="observed_symptoms" label="Observed symptoms" items={draft.observed_symptoms} empty="None reported yet." changed={changed}/>
+    <DraftList name="available_evidence" label="Available evidence" items={draft.available_evidence} empty="No evidence is recorded for this incident." changed={changed}/>
+    <DraftList name="missing_information" label="Missing information" items={draft.missing_information} empty="Nothing listed as missing." changed={changed}/>
+    <DraftList name="troubleshooting_attempts" label="Troubleshooting so far" items={draft.troubleshooting_attempts} empty="No troubleshooting is recorded." changed={changed}/>
+    <DraftList name="recommended_next_steps" label="Recommended next steps" items={draft.recommended_next_steps} empty="None listed." changed={changed}/>
+  </>
   return <div className="result-list">
-    {draft.source==='fallback'&&<p className="muted" role="status">{draft.notice}</p>}
-    <p><strong>{draft.title}</strong></p>
-    <div className="actions wrap"><Badge>Draft</Badge>{draft.priority&&<Badge>{draft.priority}</Badge>}{draft.category&&<Badge>{draft.category}</Badge>}</div>
-    <p className="muted">Affected system · {draft.affected_system||'Unknown'} · Device · {draft.device||'Unknown'}</p>
-    {draft.description&&<p>{draft.description}</p>}
-    <DraftList label="Observed symptoms" items={draft.observed_symptoms} empty="None reported yet."/>
-    <DraftList label="Available evidence" items={draft.available_evidence} empty="No evidence is recorded for this incident."/>
-    <DraftList label="Missing information" items={draft.missing_information} empty="None listed."/>
-    <DraftList label="Troubleshooting so far" items={draft.troubleshooting_attempts} empty="No troubleshooting is recorded."/>
-    <DraftList label="Recommended next steps" items={draft.recommended_next_steps} empty="None listed."/>
+    <p className="muted draft-meta">{draft.revision?`Revision ${draft.revision}`:'Draft'}{draft.updated?` · Updated ${when(draft.updated)}`:''}</p>
+    {updating&&<p role="status" className="draft-updating">Updating the draft…</p>}
+    {draft.notice&&<p className="muted" role="status">{draft.notice}</p>}
+    {progress&&draft.status==='draft'&&<div className="draft-progress">
+      <span className="muted">{progress.known} of {progress.total} key details confirmed{progress.answered>progress.known?` · ${progress.answered-progress.known} unknown or skipped`:''}</span>
+      <div className="bar" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.known}><i style={{width:`${(progress.known/progress.total)*100}%`}}/></div>
+    </div>}
+    {draft.status==='draft'&&run?.clarification&&answer&&<ClarificationPrompt clarification={run.clarification} disabled={disabled} answer={answer}/>}
+    {draft.status==='not_required'?<details><summary>Show the saved draft</summary><div className="result-list">{body}</div></details>:body}
   </div>
 }

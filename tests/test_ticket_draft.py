@@ -35,9 +35,11 @@ class MemoryRun:
     def state(self):
         return self._state
 
-    def save_ticket_draft(self, draft, label):
+    def save_ticket_draft(self, draft, label, **changes):
         self.saved.append((draft, label))
+        self.changes = changes
         self.stages.append(label)
+        return draft
 
 
 def evidence(*ids):
@@ -148,6 +150,7 @@ def test_cancellation_is_not_swallowed():
 # ---- API / Flow level (real CrewAI Flow, stubbed LLM transport) ----
 
 REPORT = {"body": "My VPN keeps disconnecting at home"}
+SERVICE_Q = "Which service are you unable to connect to?"
 ASK = {"clarification": "Which device is affected and when did it start?", "checks": []}
 
 
@@ -165,7 +168,8 @@ def test_needs_details_returns_generated_draft(client, indexed, fake_llm):
     fake_llm.patch = {"InvestigationPlan": ASK}
     conversation_id = client.post("/api/copilot/launch", json=REPORT).json()["id"]
     run = idle(client, conversation_id)
-    assert run["state"] == "needs_details" and run["question"] == ASK["clarification"]
+    # Interactive clarification replaces the plan's generic question with one focused question.
+    assert run["state"] == "needs_details" and run["question"] == SERVICE_Q
     assert fake_llm.calls == ["InvestigationPlan", "TicketDraftText"]
     draft = run["ticket_draft"]
     assert draft["status"] == "draft" and draft["source"] == "generated" and draft["reason"] == "needs_details"
@@ -173,11 +177,8 @@ def test_needs_details_returns_generated_draft(client, indexed, fake_llm):
     assert all(item.startswith("EV-") for item in draft["available_evidence"])
     assert draft["missing_information"][0] == "No device logs are attached to this incident yet."
     messages = client.get(f"/api/conversations/{conversation_id}").json()["messages"]
-    assert messages[-1]["body"] == ASK["clarification"]
-    # A fresh investigation clears the stale draft.
-    fake_llm.patch = {}
-    client.post(f"/api/conversations/{conversation_id}/commands", json={"action": "answer", "body": "Laptop DEVICE-001"})
-    assert idle(client, conversation_id)["ticket_draft"] is None
+    assert messages[-1]["body"] == SERVICE_Q
+    assert draft["revision"] == 1 and run["clarification"]["pending"]["field"] == "service"
 
 
 # 5 (integration). Malformed JSON twice (initial + repair) -> fallback draft, run result unchanged.
@@ -220,4 +221,4 @@ def test_provider_failure_during_draft_keeps_run(client, indexed, fake_llm):
     finally:
         fake_llm.__class__.__call__ = original
     assert run["state"] == "needs_details" and run["error"] is None
-    assert run["question"] == ASK["clarification"] and run["ticket_draft"]["source"] == "fallback"
+    assert run["question"] == SERVICE_Q and run["ticket_draft"]["source"] == "fallback"

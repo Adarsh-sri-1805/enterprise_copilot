@@ -14,7 +14,7 @@ from backend.crew_tasks import RESOLUTION, reason
 from backend.db import Evidence, Session
 from backend.provider import configured_targets, crewai_llm, metric
 from backend.support import answer, passages
-from backend.ticket_draft import draft_ticket
+from backend.ticket_draft import begin_clarification, continue_clarification, draft_ticket
 from backend.workflow import collect
 
 CHECKS = {
@@ -61,6 +61,52 @@ def execute_flow(run, mode):
         elif disposition == "request_logs":
             draft_ticket(run, llm, "needs_logs")
 
+    def investigate():
+        run.stage("retrieval", "Checking available information")
+        started = time.monotonic()
+        with Session.begin() as db:
+            _, ids = collect(db, run.incident(db), register=False)
+        run.use_evidence(ids)
+        metric("incident_retrieval", started)
+        run.stage("investigation", "Investigating the issue")
+        context = run.context()
+        result = reason(llm, RESOLUTION, "Generate several plausible causes and candidate actions. Select at most "
+                        "four checks from the schema, only when applicable to stored incident evidence. Ask for clarification "
+                        "only when an essential detail is missing. Include intake details for a newly reported issue. Cite only supplied evidence IDs.",
+                        InvestigationPlan, context)
+        if result["intake"]:
+            run.record_intake(result["intake"])
+        run.save_hypotheses(result, "initial")
+        if result["clarification"] and not context["attached_logs"]:
+            begin_clarification(run, llm, result["clarification"])
+            return None
+        return result
+
+    def evaluate_plan(plan):
+        def diagnostic(name):
+            def invoke() -> str:
+                run.check_cancelled()
+                started = time.monotonic()
+                with Session() as db:
+                    evidence = db.scalars(select(Evidence).where(Evidence.id.in_(run.evidence_ids))).all()
+                    result = run_check(db, run.incident(db), name, evidence)
+                metric("tool", started, tool=CHECKS[name], result=result["result"])
+                return json.dumps(result)
+            invoke.__doc__ = "Analyze stored incident evidence. The tool does not contact infrastructure."
+            return tool(CHECKS[name])(invoke)
+
+        tools = [diagnostic(name) for name in dict.fromkeys(plan["checks"])]
+        if tools:
+            run.stage("diagnostic", "Checking the evidence")
+            with ThreadPoolExecutor(max_workers=min(4, len(tools))) as pool:
+                for result in pool.map(lambda check: json.loads(check.run()), tools):
+                    run.save_diagnostic(result)
+        context = run.context(include_results=True)
+        context["candidate_actions"] = plan["candidate_actions"]
+        context["hypotheses"] = [row for row in context["hypotheses"] if row["supporting_evidence"]]
+        recommend(context, "Reassess causes against the recorded checks. Reject unsupported or contradicted "
+                  "candidates. Recommend the best-supported next action, request logs, or escalate.")
+
     class IncidentFlow(Flow):
         _skip_auto_memory: ClassVar[bool] = True
 
@@ -106,55 +152,21 @@ def execute_flow(run, mode):
 
         @listen("investigate")
         def plan(self):
-            run.stage("retrieval", "Checking available information")
-            started = time.monotonic()
-            with Session.begin() as db:
-                _, ids = collect(db, run.incident(db), register=False)
-            run.use_evidence(ids)
-            metric("incident_retrieval", started)
-            run.stage("investigation", "Investigating the issue")
-            context = run.context()
-            result = reason(llm, RESOLUTION, "Generate several plausible causes and candidate actions. Select at most "
-                            "four checks from the schema, only when applicable to stored incident evidence. Ask for clarification "
-                            "only when an essential detail is missing. Include intake details for a newly reported issue. Cite only supplied evidence IDs.",
-                            InvestigationPlan, context)
-            if result["intake"]:
-                run.record_intake(result["intake"])
-            run.save_hypotheses(result, "initial")
-            if result["clarification"] and not context["attached_logs"]:
-                run.pause("needs_details", result["clarification"])
-                draft_ticket(run, llm, "needs_details")
-                return None
-            return result
+            return investigate()
 
         @listen(plan)
         def evaluate(self, plan):
-            if plan is None:
-                return
+            if plan is not None:
+                evaluate_plan(plan)
 
-            def diagnostic(name):
-                def invoke() -> str:
-                    run.check_cancelled()
-                    started = time.monotonic()
-                    with Session() as db:
-                        evidence = db.scalars(select(Evidence).where(Evidence.id.in_(run.evidence_ids))).all()
-                        result = run_check(db, run.incident(db), name, evidence)
-                    metric("tool", started, tool=CHECKS[name], result=result["result"])
-                    return json.dumps(result)
-                invoke.__doc__ = "Analyze stored incident evidence. The tool does not contact infrastructure."
-                return tool(CHECKS[name])(invoke)
-
-            tools = [diagnostic(name) for name in dict.fromkeys(plan["checks"])]
-            if tools:
-                run.stage("diagnostic", "Checking the evidence")
-                with ThreadPoolExecutor(max_workers=min(4, len(tools))) as pool:
-                    for result in pool.map(lambda check: json.loads(check.run()), tools):
-                        run.save_diagnostic(result)
-            context = run.context(include_results=True)
-            context["candidate_actions"] = plan["candidate_actions"]
-            context["hypotheses"] = [row for row in context["hypotheses"] if row["supporting_evidence"]]
-            recommend(context, "Reassess causes against the recorded checks. Reject unsupported or contradicted "
-                      "candidates. Recommend the best-supported next action, request logs, or escalate.")
+        @listen("clarify")
+        def apply_answer(self):
+            # The operator answered a clarification question: update the draft, then either ask the next
+            # question or, when enough is known, continue with the normal investigation in the same run.
+            if continue_clarification(run, llm) == "resume":
+                result = investigate()
+                if result is not None:
+                    evaluate_plan(result)
 
     IncidentFlow(tracing=False, suppress_flow_events=True).kickoff()
 

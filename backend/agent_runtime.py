@@ -28,6 +28,7 @@ from backend.db import (Activity, Asset, Conversation, Diagnostic, Evidence, Hyp
 from backend.diagnostics import verify_recovery
 from backend.evidence import record_citations, record_provenance
 from backend.observability import log_context
+from backend.ticket_draft import copy_clarification, public_clarification, retire, stamp
 
 logger = logging.getLogger(__name__)
 BOOT_ID = f"{socket.gethostname()[:40]}-{os.getpid()}-{uuid4().hex[:8]}"
@@ -75,7 +76,8 @@ def public_run(db, row):
             "approval": state.get("approval"), "verification": state.get("verification"),
             "ticket_id": state.get("ticket_id"), "intake": state.get("intake"),
             "summary": state.get("summary"), "question": state.get("question"),
-            "retry_mode": state.get("retry_mode"), "ticket_draft": state.get("ticket_draft")}
+            "retry_mode": state.get("retry_mode"), "ticket_draft": state.get("ticket_draft"),
+            "clarification": public_clarification(state.get("clarification"))}
 
 
 def queue(db, row, mode):
@@ -96,7 +98,10 @@ def queue(db, row, mode):
     row.data_state = {**row.data_state, "previous_state": previous, "retry_mode": mode,
                       "error": None, "question": None if mode == "investigate" else row.data_state.get("question")}
     if mode == "investigate":
-        row.data_state = {**row.data_state,"proposal":None,"approval":None,"verification":None,"ticket_draft":None}
+        row.data_state = {**row.data_state,"proposal":None,"approval":None,"verification":None}
+        if row.data_state.get("clarification"):
+            # A full investigation answers any pending question itself; the draft and its history are kept.
+            row.data_state = {**row.data_state, "clarification": copy_clarification(row.data_state["clarification"])}
     if mode != "question":
         run.state = "queued"
     db.add(Stage(investigation_id=row.id, agent="Workbench", label="Queued", detail=mode.capitalize()))
@@ -373,6 +378,8 @@ class Runtime:
                            LogFile.incident_id == item.id).limit(1))),
                        "conversation": [{"role": m.role, "body": m.body[:1200]} for m in reversed(messages)],
                        "intake": row.data_state.get("intake"),
+                       "confirmed_details": {key: slot.get("value") or slot["status"] for key, slot in
+                                             (row.data_state.get("clarification") or {}).get("slots", {}).items()},
                        "evidence": self.compact_evidence(db, row.data_state.get("evidence_ids", []))}
             if include_results:
                 hypotheses = saved_outputs(db, self.id, Hypothesis)
@@ -423,12 +430,34 @@ class Runtime:
         with Session() as db:
             return dict(self.row(db).data_state)
 
-    def save_ticket_draft(self, draft, label):
+    def save_ticket_draft(self, draft, label, base_revision=..., clarification=None, pause=None, message=None):
+        """Store a draft revision together with the clarification state and the question in one transaction.
+        ``base_revision`` is the revision the update was computed from; a newer stored draft wins (returns None).
+        ``draft=None`` keeps the stored draft. A failure marker never replaces a valid draft."""
         with Session.begin() as db:
+            serialize(db)
             row = self.row(db)
-            row.data_state = {**row.data_state, "ticket_draft": draft}
+            current = row.data_state.get("ticket_draft")
+            if base_revision is not ... and (current or {}).get("revision", 0) != (base_revision or 0):
+                logger.info("Stale ticket draft update ignored", extra={"event": "ticket_draft.stale",
+                                                                        "investigation_id": self.id})
+                return None
+            if draft is None or (draft.get("status") == "failed" and (current or {}).get("status") == "draft"):
+                draft = current
+            elif draft.get("status") != "failed":
+                draft = stamp(draft, current)
+            updates = {"ticket_draft": draft}
+            if clarification is not None:
+                updates["clarification"] = clarification
+            if pause:
+                updates["question"] = pause[1]
+                db.get(Investigation, self.id).state = pause[0]
+            row.data_state = {**row.data_state, **updates}
+            if pause or message:
+                self.add_message(db, pause[1] if pause else message)
             db.add(Stage(investigation_id=self.id, agent=AGENTS["support"], label=label,
-                         detail=draft.get("notice") or draft.get("title", "")))
+                         detail=((draft or {}).get("notice") or (draft or {}).get("title", ""))[:500]))
+            return draft or {}
 
     def pause(self, state, question):
         with Session.begin() as db:
@@ -498,9 +527,15 @@ class Runtime:
                 "proposal": {"id": proposed.id, **public_result},
                 "approval": None,
                 "verification": None,
-                # A new recommendation supersedes any earlier insufficient-evidence ticket draft.
-                "ticket_draft": None,
             }
+            draft = row.data_state.get("ticket_draft")
+            if result["disposition"] != "request_logs":
+                # Enough evidence now: the draft is kept, with its history, but marked no longer required.
+                if draft and draft.get("status") == "draft":
+                    row.data_state = {**row.data_state, "ticket_draft": stamp(retire(draft), draft)}
+                if row.data_state.get("clarification"):
+                    row.data_state = {**row.data_state,
+                                      "clarification": copy_clarification(row.data_state["clarification"])}
             disposition = result["disposition"]
             if disposition == "request_logs":
                 question = result["reason"] + "\n" + "\n".join(result["next_steps"])

@@ -39,6 +39,9 @@ class Command(BaseModel):
     body: Text | None = None
     asset_id: str | None = None
     proposal_id: int | None = None
+    # How an "answer" replies to a clarification question: typed text (default), a selected option, or
+    # "I don't know" / skip. Optional and ignored by every other action.
+    reply: Literal["text", "option", "unknown", "skip"] | None = None
 
 
 def problem(message, status=409):
@@ -291,7 +294,13 @@ def command(id: int, request: Command):
                 mode = state.get("retry_mode") or "investigate"
             else:
                 import re
+                from backend.ticket_draft import REPLY_TEXT
 
+                reply = request.reply or "text"
+                clarification = state.get("clarification") or {}
+                pending = clarification.get("pending") if action == "answer" else None
+                if pending and reply in REPLY_TEXT and not request.body:
+                    request.body = REPLY_TEXT[reply]
                 operation = parse_operation(request.body or "", state.get("pending_operation"))
                 mode = intent(request.body) if action == "question" and request.body else "investigate"
                 if operation:
@@ -304,6 +313,13 @@ def command(id: int, request: Command):
                     problem("Enter a message.", 422)
                 if action == "answer" and run.state not in ("needs_details", "needs_logs"):
                     problem("The investigation is not waiting for a reply.")
+                if pending and not operation and mode == "investigate":
+                    if reply == "option" and request.body not in pending["options"]:
+                        problem("Choose one of the offered answers or type your own.", 422)
+                    # The reply is processed by the worker; the busy flag prevents a second reply meanwhile.
+                    mode = "clarify"
+                    row.data_state = {**state, "clarification": {**clarification, "reply": {
+                        "kind": reply, "body": request.body[:4000], "field": pending["field"]}}}
                 if request.asset_id:
                     if incident.synthetic or not db.get(Asset, request.asset_id):
                         problem("Select a valid device for this incident.", 422)
@@ -336,6 +352,8 @@ def assistant_lifecycle(db, run_id):
         "Preparing a solution": "Preparing a solution",
         "Verifying recovery": "Verifying recovery",
         "Escalated to local support": "Creating a support ticket",
+        "Drafting a support ticket": "Drafting a support ticket",
+        "Updating the ticket draft": "Updating the ticket draft",
     }
     rows = db.scalars(select(Stage).where(
         Stage.investigation_id == run_id, Stage.id >= latest_queue, Stage.label.in_(labels)
