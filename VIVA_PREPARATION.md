@@ -80,6 +80,8 @@ A Python framework for multi-agent systems. You define Agents (role, goal, backs
 
 The diagnostic checks in between are plain Python tools, not LLM calls. This keeps the cost and latency low.
 
+There is one exception. If the investigation stops because the evidence is insufficient, a third call (`TicketDraftText`) writes the wording of a ticket draft (see Q22a). Normal investigations still make only two calls.
+
 **Q16. How do you make the LLM return reliable structured data?**
 - Each task has a Pydantic schema. The JSON schema goes into the prompt, and the output is validated.
 - If validation fails, the prompt is retried **once** with the exact error locations.
@@ -123,6 +125,36 @@ After the approved fix's timestamp, the telemetry must show TUNNEL_UP, then ACCE
 
 **Q22. What happens if the recommendation is wrong?**
 The operator clicks Reject and then asks for an alternative. The resolution agent must not repeat a failed or rejected action. The operator can also escalate, which creates a support ticket through the `create_support_ticket` tool.
+
+**Q22a. What happens when there is not enough evidence to answer?**
+The investigation pauses in one of two states:
+- `needs_details`: the agent needs an essential detail, such as which device or since when.
+- `needs_logs`: the resolution step decides it needs logs before recommending anything.
+
+In both cases a **ticket-draft node** (`backend/ticket_draft.py`) prepares a structured help-desk ticket **draft**:
+- title, description, category, priority, affected system
+- observed symptoms, available evidence, missing information
+- troubleshooting so far, recommended next steps
+- `status: "draft"`
+
+The API returns it as `run.ticket_draft`, and the UI shows it in a "Support ticket draft" card. It is **never submitted automatically**; the operator still clicks "Create support ticket" to make a real one.
+
+**Q22b. How do you stop the ticket draft from making things up?**
+- **Facts come from records, not from the LLM:** priority, category, affected system, evidence IDs and troubleshooting attempts are copied from the database. The LLM writes only the wording: title, description, symptoms, missing information and next steps.
+- The prompt forbids naming a root cause or claiming any fix was done.
+- Evidence IDs that are not on record become `[unverified citation]`. Secrets such as API keys, bearer tokens and passwords are redacted.
+- Missing information recorded by the system is always listed first. For example, if no device logs are attached, the draft says so.
+
+**Q22c. What if the LLM fails while writing the draft?**
+There are three levels:
+1. **Generated:** the LLM output passes schema validation (one repair retry is allowed).
+2. **Fallback:** if the LLM times out, errors, or returns invalid JSON, a draft is built only from the stored records, with a notice saying automatic drafting failed. Raw LLM output and error text are never shown; only the error type is logged.
+3. **Failed:** if even the records cannot be read, the run stores `status: "failed"` with a friendly message.
+
+In every case the investigation result and the agent's question stay unchanged. Cancelling the run is never swallowed.
+
+**Q22d. Why did you not add LangGraph for this?**
+The project already uses a CrewAI Flow, and the state lives in `AgentRun.data_state`. Adding a second orchestration framework would duplicate routing and state. The node is a single function, called at the two points where the Flow already pauses. The API change is additive: one optional field, `ticket_draft`, so existing clients do not break.
 
 ---
 
@@ -217,7 +249,7 @@ No. It is **simulated**, and only on synthetic demo incidents. The tools are rea
 ## Part 7: Testing and deployment
 
 **Q37. How did you test it?**
-- pytest suite: **94 passing tests** covering agents, auth and CORS, database, evidence, retrieval, SSE, vector store and migration.
+- pytest suite: **109 passing tests** covering agents, the ticket-draft node, auth and CORS, database, evidence, retrieval, SSE, vector store and migration.
 - A **FakeLLM** replaces Gemini, so tests are deterministic and free.
 - 4 opt-in cloud tests check the real Gemini, TiDB, Qdrant and Upstash.
 - End-to-end manual testing on the live deployment.
@@ -225,6 +257,8 @@ No. It is **simulated**, and only on synthetic demo incidents. The tools are rea
 **Q38. Give an example of a test.**
 - `test_persistently_incomplete_output_fails_visibly`: the fake LLM keeps returning incomplete JSON, and the run must end in error rather than invent values.
 - `test_ticket_opens_only_its_own_path`: a ticket for one path is rejected on another path.
+- `test_malformed_model_output_gives_fallback_draft`: the fake LLM returns broken JSON for the ticket draft twice. The run must keep its question, the draft must be a fallback, and the raw output must not appear anywhere.
+- `test_normal_investigation_has_no_ticket_draft`: with enough evidence there is no draft, and still only two LLM calls.
 
 **Q39. How is it deployed?**
 - **Backend:** `render.yaml` Blueprint. It runs `pip install -r requirements.txt` and starts `uvicorn backend.api:app --workers 1`, with health check `/api/health` and auto-deploy on Git push.
@@ -308,3 +342,5 @@ The sidebar shows the build id: "Hosted workspace · `<commit>`". Vite reads `VE
 | Exponential backoff | Wait longer after each failed retry (3 s, 6 s, 12 s … up to 30 s), so a down server is not flooded. |
 | Preflight (OPTIONS) | The request a browser sends before a cross-origin call, to ask whether CORS allows it. |
 | Stale deployment | The live site runs older code than the repository. |
+| Ticket draft | A help-desk ticket prepared for review but not submitted; status stays "draft". |
+| Deterministic fallback | A result built by plain code from stored data when the LLM fails, so the output never depends on the model. |

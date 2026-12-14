@@ -222,6 +222,16 @@ Set priority of TKT-0002 to P2
 
 Closure requires the necessary facts, including root cause, corrective action, and recovery confirmation. If information is missing, the Assistant asks for it rather than inventing values.
 
+### Ticket drafts for insufficient evidence
+
+An investigation can pause because the evidence is not enough for a reliable answer: either the Assistant needs more details (`needs_details`) or it needs logs (`needs_logs`). In that case `backend/ticket_draft.py` prepares a help-desk ticket **draft**. The API returns it as `run.ticket_draft`, and the AI Assistant page shows it in a "Support ticket draft" card.
+
+- Priority, category, affected system, evidence IDs and troubleshooting attempts come only from stored records. The model writes only the wording: title, description, symptoms, missing information and next steps.
+- Evidence IDs that are not on record become `[unverified citation]`, and secrets are redacted.
+- If the model fails or returns invalid output, a fallback draft is built from the records only, with a notice. If even that fails, the run keeps its result and the card shows a short message.
+- The draft is never submitted automatically. **Create support ticket** still creates the real local ticket.
+- Normal investigations with enough evidence do not produce a draft.
+
 ## Live updates and background execution
 
 Investigations and ticket assessments can take several seconds, so they run in background execution paths.
